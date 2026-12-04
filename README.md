@@ -66,6 +66,11 @@ AutoClashRoyale/
 - **Koushik** (`docs/KOUSHIK.md`): `backend/controller/`, ADB, screen capture, arena calibration.
 - **Saaketh** (`docs/SAAKETH.md`): `backend/vision/`, `assets/cards/`, card & elixir detection.
 
+## Accessibility & Safety Controls (PS-AI-01)
+
+- **Keyboard & Screen-Reader Accessibility**: Skip link (`Skip to main workspace`), semantic landmarks (`header`, `main`, `nav`), complete WAI-ARIA `tablist`/`tabpanel` linkage with `ArrowLeft`/`ArrowRight`/`Home`/`End` navigation, accessible `<button>` grid cells and tower toggles, high-contrast `:focus-visible` indicators, `prefers-reduced-motion` and `prefers-contrast: more` media support, and live `aria-live` status regions.
+- **Security & Input Guardrails**: Same-origin CSRF & WebSocket hijacking (CSWSH) checks (`127.0.0.1`/`localhost`), strict `Content-Security-Policy` + `X-Content-Type-Options: nosniff` + `X-Frame-Options: DENY` headers, `ConfigDict(extra="forbid")` Pydantic request validation rejecting flag injection & `NaN`/`Inf` values, path-containment (`is_relative_to`) for templates, symlink guards for calibration/preferences, and `ALLOW_LIVE_INPUT=1` + `Esc` emergency stop before live ADB taps.
+
 ## Local Speech Model Setup (Vosk)
 1. Download `vosk-model-small-en-us-0.15` (~40 MB) from https://alphacephei.com/vosk/models.
 2. Extract it to e.g. `C:\models\vosk-model-small-en-us-0.15` (or `assets/models/`).

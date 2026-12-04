@@ -235,18 +235,23 @@ class VisionEngine:
             return ranked, "ambiguous", 0.0
         return ranked, None, best * (0.9 + 0.1 * min(1.0, margin / (2 * CARD_MARGIN)))
 
-    def _elixir(self, crop, hsv_bounds, match_active, detailed):
+    def _validate_hsv_bounds(self, hsv_bounds):
         np = self.np
         try:
             bounds = np.asarray(hsv_bounds, dtype=float)
-            valid_hsv = (bounds.shape == (2, 3) and np.isfinite(bounds).all()
-                         and (bounds[0] >= 0).all() and (bounds[1] <= [179, 255, 255]).all()
-                         and (bounds[0] <= bounds[1]).all())
+            valid = (bounds.shape == (2, 3) and np.isfinite(bounds).all()
+                     and (bounds[0] >= 0).all() and (bounds[1] <= [179, 255, 255]).all()
+                     and (bounds[0] <= bounds[1]).all())
+            return bounds if valid else None
         except (TypeError, ValueError, OverflowError):
-            valid_hsv = False
-        if crop is None or crop.shape[1] < ELIXIR_SEGMENTS or not valid_hsv:
+            return None
+
+    def _elixir(self, crop, hsv_bounds, match_active, detailed):
+        np = self.np
+        bounds = self._validate_hsv_bounds(hsv_bounds)
+        if crop is None or crop.shape[1] < ELIXIR_SEGMENTS or bounds is None:
             self.elixir_history.clear()
-            error = "invalid_elixir_calibration" if valid_hsv else "invalid_elixir_hsv"
+            error = "invalid_elixir_hsv" if bounds is None else "invalid_elixir_calibration"
             return 0, 0.0, {"error": error, "segment_coverage": [], "history": []}
 
         hsv = self.cv.cvtColor(crop, self.cv.COLOR_BGR2HSV)
@@ -255,24 +260,18 @@ class VisionEngine:
         edges = np.rint(np.linspace(0, columns.size, ELIXIR_SEGMENTS + 1)).astype(int)
         coverage = np.add.reduceat(columns.astype(np.uint8), edges[:-1]) / np.diff(edges)
 
-        # A segment needs 65% coverage before it favors counting as a full unit.
-        # Compare every left-to-right prefix, including an empty bar.
         costs = np.r_[0.0, np.cumsum(1.3 - 2 * coverage)].round(8)
         raw = int(costs.argmin())
         gap = float(np.partition(costs, 1)[1] - costs[raw])
         fit_error = float((1 - coverage[:raw]).sum() + coverage[raw:].sum())
         confidence = max(0.0, 1 - fit_error / ELIXIR_SEGMENTS) * min(1.0, gap / 0.60)
         gaps = np.flatnonzero(coverage[:raw] <= 0.2)
-        reported = raw
+        reported = int(gaps[0]) if gaps.size else raw
         if gaps.size:
-            # A clearly empty interior segment cannot support the fitted
-            # prefix. Exclude the detached fill and flag the measurement.
-            reported = int(gaps[0])
             confidence = min(confidence, 0.5)
+
         dim_fill = False
         if reported < ELIXIR_SEGMENTS and bounds[0, 2] > 0:
-            # Hue and saturation in the next segment can reveal fill below
-            # the calibrated brightness floor. Keep the calibrated count.
             left, right = edges[reported:reported + 2]
             dim_lower = bounds[0].copy()
             dim_lower[2] *= 0.5
@@ -281,13 +280,14 @@ class VisionEngine:
             dim_fill = coverage[reported] < 0.65 <= dim_columns.mean()
             if dim_fill:
                 confidence = min(confidence, 0.5)
+
         if not match_active:
             self.elixir_history.clear()
         elif confidence >= 0.8:
             self.elixir_history.append(reported)
         elif confidence < 0.5 and self.elixir_history:
-            # An uncertain frame may undercount, but must never use history to inflate it.
             reported = min(reported, int(median(self.elixir_history)))
+
         if not detailed:
             return reported, confidence, {}
         return reported, confidence, {

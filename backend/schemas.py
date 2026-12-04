@@ -3,7 +3,7 @@ from math import isfinite
 import re
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from backend.models import Position
 from backend.voice.parser import CARDS
@@ -18,12 +18,18 @@ def _require_finite(value: float, field_name: str = "coordinate") -> float:
     return value
 
 
-class Submission(BaseModel):
+class StrictSchema(BaseModel):
+    """Base schema rejecting unexpected payload fields."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class Submission(StrictSchema):
     text: str = Field(min_length=1, max_length=500)
     pointer: Position | None = None
 
 
-class PointerUpdate(BaseModel):
+class PointerUpdate(StrictSchema):
     x: float = Field(ge=0, le=1)
     y: float = Field(ge=0, le=1)
     zone: str = Field(default="pointer", max_length=32)
@@ -34,7 +40,7 @@ class PointerUpdate(BaseModel):
         return _require_finite(value)
 
 
-class TouchInput(BaseModel):
+class TouchInput(StrictSchema):
     action: Literal["tap", "swipe"] = "tap"
     x: float = Field(ge=0, le=1)
     y: float = Field(ge=0, le=1)
@@ -48,16 +54,16 @@ class TouchInput(BaseModel):
         return _require_finite(value) if value is not None else None
 
 
-class Microphone(BaseModel):
+class Microphone(StrictSchema):
     device: str | int | None = None
     mode: Literal["continuous", "ptt"] = "continuous"
 
 
-class PushToTalk(BaseModel):
+class PushToTalk(StrictSchema):
     active: bool = Field(strict=True)
 
 
-class Simulation(BaseModel):
+class Simulation(StrictSchema):
     active: bool = True
     connected: bool = True
     elixir: float = Field(default=8, ge=0, le=10)
@@ -70,20 +76,20 @@ class Simulation(BaseModel):
         return _require_finite(value, "elixir")
 
 
-class TerritoryUpdate(BaseModel):
+class TerritoryUpdate(StrictSchema):
     enemy_left_destroyed: bool | None = None
     enemy_right_destroyed: bool | None = None
 
 
-class ThreatUpdate(BaseModel):
+class ThreatUpdate(StrictSchema):
     zones: list[str] = Field(default_factory=list, max_length=8)
 
 
-class AutoCounterToggle(BaseModel):
+class AutoCounterToggle(StrictSchema):
     enabled: bool
 
 
-class ControllerConnect(BaseModel):
+class ControllerConnect(StrictSchema):
     serial: str = Field(min_length=1, max_length=128)
     mode: Literal["Dry Run", "Live"] = "Dry Run"
 
@@ -96,21 +102,21 @@ class ControllerConnect(BaseModel):
         return cleaned
 
 
-class ModeChange(BaseModel):
+class ModeChange(StrictSchema):
     mode: Literal["Simulation", "Dry Run", "Live"]
 
 
-class TtsToggle(BaseModel):
+class TtsToggle(StrictSchema):
     enabled: bool
 
 
-class NoiseFilterConfig(BaseModel):
+class NoiseFilterConfig(StrictSchema):
     noise_gate: bool = True
     require_wake_word: bool = False
 
 
-class TeachReference(BaseModel):
-    frame: int
+class TeachReference(StrictSchema):
+    frame: int = Field(ge=1)
     bounds: list[float] | None = Field(default=None, min_length=4, max_length=4)
     slot: int | None = Field(default=None, ge=1, le=4)
     card: str | None = None
@@ -127,12 +133,12 @@ class TeachReference(BaseModel):
     @classmethod
     def check_known_card(cls, value: str | None) -> str | None:
         if value is not None and value not in CARDS:
-            raise ValueError(f"Unknown card: {value}")
+            raise ValueError("Unknown card specified.")
         return value
 
 
-class SampleElixir(BaseModel):
-    frame: int
+class SampleElixir(StrictSchema):
+    frame: int = Field(ge=1)
     x: float = Field(ge=0, le=1)
     y: float = Field(ge=0, le=1)
 
@@ -142,7 +148,7 @@ class SampleElixir(BaseModel):
         return _require_finite(value)
 
 
-class AdbAddress(BaseModel):
+class AdbAddress(StrictSchema):
     address: str = Field(min_length=3, max_length=128)
 
     @field_validator("address")
@@ -151,4 +157,8 @@ class AdbAddress(BaseModel):
         cleaned = value.strip()
         if not ADB_ADDRESS_PATTERN.fullmatch(cleaned):
             raise ValueError("Invalid wireless ADB host[:port] address.")
+        if ":" in cleaned:
+            port = int(cleaned.rsplit(":", 1)[1])
+            if not 1 <= port <= 65535:
+                raise ValueError("ADB TCP port must be between 1 and 65535.")
         return cleaned

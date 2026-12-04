@@ -207,6 +207,13 @@ class MicrophoneSpeech:
             self._audio.put_nowait(None)
 
 
+def _add_normalized(phrases: set[str], values, normalize_fn) -> None:
+    for item in values:
+        norm = normalize_fn(item)
+        if norm:
+            phrases.add(norm)
+
+
 def build_domain_grammar() -> str:
     """Build a focused JSON grammar covering all Clash Royale cards, aliases, zones, and grids."""
     from backend.voice.macros import load_macros
@@ -214,7 +221,6 @@ def build_domain_grammar() -> str:
         CARDS,
         CONTROL,
         FILLER,
-        GRID_ROWS,
         NUMBER_WORDS,
         POINTER_ZONES,
         RELATIVE_OFFSETS,
@@ -224,47 +230,24 @@ def build_domain_grammar() -> str:
     )
 
     phrases: set[str] = {
-        "[unk]",
-        "then",
-        "and",
-        "here",
-        "there",
-        *FILLER,
+        "[unk]", "then", "and", "here", "there", *FILLER,
         *(w for w in ROW_WORDS if w != "aitch"),
         *NUMBER_WORDS.keys(),
     }
     for name, details in CARDS.items():
-        for alias in [name, *details.get("aliases", [])]:
-            norm = normalize(alias)
-            if norm:
-                phrases.add(norm)
-    for zone in ZONES.keys() | RELATIVE_OFFSETS.keys() | POINTER_ZONES:
-        norm = normalize(zone)
-        if norm:
-            phrases.add(norm)
-    for ctrl in CONTROL:
-        norm = normalize(ctrl)
-        if norm:
-            phrases.add(norm)
-    for macro in load_macros():
-        norm = normalize(macro)
-        if norm:
-            phrases.add(norm)
+        _add_normalized(phrases, [name, *details.get("aliases", [])], normalize)
+    _add_normalized(phrases, ZONES.keys() | RELATIVE_OFFSETS.keys() | POINTER_ZONES, normalize)
+    _add_normalized(phrases, CONTROL, normalize)
+    _add_normalized(phrases, load_macros(), normalize)
+
     num_tokens = ("one", "won", "two", "to", "too", "three", "tree", "four", "for", "five", "six")
     row_tokens = (
         *"abcdefgh",
-        "ay", "eh", "hey", "alpha",
-        "be", "bee", "bravo",
-        "see", "sea", "charlie",
-        "dee", "the", "delta",
-        "ee", "he", "echo",
-        "if", "of", "off", "foxtrot",
-        "gee", "ji", "golf",
-        "age", "edge", "each", "hotel",
+        "ay", "eh", "hey", "alpha", "be", "bee", "bravo", "see", "sea", "charlie",
+        "dee", "the", "delta", "ee", "he", "echo", "if", "of", "off", "foxtrot",
+        "gee", "ji", "golf", "age", "edge", "each", "hotel",
     )
-    for row in row_tokens:
-        for num in num_tokens:
-            phrases.add(f"{row} {num}")
+    phrases.update(f"{row} {num}" for row in row_tokens for num in num_tokens)
     return json.dumps(sorted(phrases))
 
 

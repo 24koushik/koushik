@@ -3,11 +3,15 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="description" content="AutoClashRoyale accessible voice-to-action esports control desk for Clash Royale automation and phone setup.">
+  <meta name="theme-color" content="#07090e">
   <title>AutoClashRoyale · Voice-to-Action Control Desk</title>
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" defer></script>
 </head>
 <body>
+  <a href="#workspace-main" class="skip-link">Skip to main workspace</a>
+  <div id="sr-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
   <header class="topbar" id="topbar">
     <div class="top-left">
       <div class="brand-row">
@@ -48,9 +52,9 @@
     </div>
   </header>
 
-  <main id="workspace-main">
+  <main id="workspace-main" tabindex="-1">
     <!-- LEFT COLUMN: LARGER BATTLEFIELD CANVAS + HAND + ELIXIR -->
-    <section class="arena-panel" aria-label="Arena and hand controls">
+    <section class="arena-panel" aria-labelledby="feed-heading">
       <div class="arena-header">
         <div class="arena-title-group">
           <h2 id="feed-heading">Arena</h2>
@@ -72,23 +76,23 @@
       </div>
 
       <!-- BATTLE / OUT-OF-BATTLE NON-BLOCKING STATUS STRIP -->
-      <div id="battle-strip" class="battle-strip" hidden>
+      <div id="battle-strip" class="battle-strip" role="status" aria-live="polite" hidden>
         <span id="battle-strip-text"></span>
         <button type="button" id="battle-strip-action" class="link-btn">Open Setup</button>
       </div>
 
-      <div id="arena" aria-label="Arena surface with deployment grid and markers">
-        <div class="tower enemy left-t" id="arena-tower-left" title="Enemy Left Princess Tower (click to toggle destroyed)"></div>
-        <div class="tower enemy right-t" id="arena-tower-right" title="Enemy Right Princess Tower (click to toggle destroyed)"></div>
-        <div class="river"><i></i><i></i></div>
-        <div class="tower own left-t" title="Own Left Princess Tower"></div>
-        <div class="tower own right-t" title="Own Right Princess Tower"></div>
-        <div class="tower own king-t" title="Own King Tower"></div>
+      <div id="arena" role="region" aria-label="Arena surface with A1 to H6 deployment grid and markers">
+        <button type="button" class="tower enemy left-t" id="arena-tower-left" aria-pressed="false" aria-label="Toggle Enemy Left Princess Tower destroyed to unlock left pocket" title="Enemy Left Princess Tower (click to toggle destroyed)"></button>
+        <button type="button" class="tower enemy right-t" id="arena-tower-right" aria-pressed="false" aria-label="Toggle Enemy Right Princess Tower destroyed to unlock right pocket" title="Enemy Right Princess Tower (click to toggle destroyed)"></button>
+        <div class="river" aria-hidden="true"><i></i><i></i></div>
+        <div class="tower own left-t" title="Own Left Princess Tower" aria-hidden="true"></div>
+        <div class="tower own right-t" title="Own Right Princess Tower" aria-hidden="true"></div>
+        <div class="tower own king-t" title="Own King Tower" aria-hidden="true"></div>
 
         <img id="capture" alt="Live Android phone screen" hidden>
 
         <!-- DISTINCT UNAVAILABLE / CONNECTING / DISCONNECTED FEED STATE -->
-        <div id="feed-state-card" class="feed-state-card" hidden>
+        <div id="feed-state-card" class="feed-state-card" role="region" aria-live="polite" aria-labelledby="feed-state-title" hidden>
           <span class="state-kicker mono" id="feed-state-kicker">OFFLINE</span>
           <h3 id="feed-state-title">Phone Disconnected</h3>
           <p id="feed-state-reason" class="muted">Select an ADB device or switch back to Simulation.</p>
@@ -98,17 +102,17 @@
           </div>
         </div>
 
-        <div id="arena-grid"></div>
-        <div id="grid-flash" hidden></div>
-        <div id="enemy-markers"></div>
-        <div id="markers"></div>
-        <div id="deploy-pointer" hidden><i></i><span></span></div>
-        <div id="touch-ripple" hidden></div>
-        <div id="hover-target-hud" class="hover-target-hud mono" hidden></div>
+        <div id="arena-grid" role="group" aria-label="Arena coordinates A1 through H6"></div>
+        <div id="grid-flash" aria-hidden="true" hidden></div>
+        <div id="enemy-markers" aria-hidden="true"></div>
+        <div id="markers" aria-hidden="true"></div>
+        <div id="deploy-pointer" aria-hidden="true" hidden><i></i><span></span></div>
+        <div id="touch-ripple" aria-hidden="true" hidden></div>
+        <div id="hover-target-hud" class="hover-target-hud mono" aria-hidden="true" hidden></div>
       </div>
 
       <!-- DOCKED 4-SLOT HAND -->
-      <div id="hand" aria-label="Active hand cards (hotkeys 1 to 4)"></div>
+      <div id="hand" role="group" aria-label="Active hand cards (hotkeys 1 to 4)"></div>
 
       <!-- DOCKED 0-10 SEGMENTED ELIXIR BAR -->
       <div class="elixir">
@@ -117,11 +121,11 @@
             <label for="elixir">Elixir</label>
             <span id="elixir-state-tag" class="elixir-state-tag" hidden>Unavailable</span>
           </div>
-          <span id="amount" class="elixir-value mono">0.0 / 10</span>
+          <span id="amount" class="elixir-value mono" aria-live="polite">0.0 / 10</span>
         </div>
         <div class="elixir-track">
-          <meter id="elixir" min="0" max="10" value="0" hidden></meter>
-          <div class="elixir-bar" id="elixir-bar" role="progressbar" aria-valuemin="0" aria-valuemax="10" aria-valuenow="0">
+          <meter id="elixir" min="0" max="10" value="0" aria-label="Elixir value" hidden></meter>
+          <div class="elixir-bar" id="elixir-bar" role="progressbar" aria-label="Elixir bar (0 to 10)" aria-valuemin="0" aria-valuemax="10" aria-valuenow="0" aria-valuetext="0.0 of 10 elixir">
             <div class="elixir-fill" id="elixir-fill"></div>
             <div class="elixir-ticks" aria-hidden="true">
               <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
@@ -159,15 +163,15 @@
     <!-- RIGHT RAIL: COMPACT PLAY / SETUP / TELEMETRY TABS -->
     <div class="workspace-col">
       <nav class="tab-bar" role="tablist" aria-label="Controller sections">
-        <button type="button" class="tab-btn active" data-tab="play" role="tab" aria-selected="true">Play</button>
-        <button type="button" class="tab-btn" data-tab="phone" role="tab" aria-selected="false">
+        <button type="button" id="tab-play" class="tab-btn active" data-tab="play" role="tab" aria-selected="true" aria-controls="panel-play" tabindex="0">Play</button>
+        <button type="button" id="tab-phone" class="tab-btn" data-tab="phone" role="tab" aria-selected="false" aria-controls="panel-phone" tabindex="-1">
           Phone &amp; Setup <span id="tab-phone-dot" class="tab-dot" aria-hidden="true"></span>
         </button>
-        <button type="button" class="tab-btn" data-tab="metrics" role="tab" aria-selected="false">Metrics &amp; Logs</button>
+        <button type="button" id="tab-metrics" class="tab-btn" data-tab="metrics" role="tab" aria-selected="false" aria-controls="panel-metrics" tabindex="-1">Metrics &amp; Logs</button>
       </nav>
 
       <!-- TAB 1: PLAY -->
-      <div class="tab-panel" data-panel="play" role="tabpanel">
+      <div id="panel-play" class="tab-panel" data-panel="play" role="tabpanel" aria-labelledby="tab-play" tabindex="0">
         <section class="play-command-card">
           <form id="command" class="composer-form">
             <div class="composer-label-row">
@@ -190,8 +194,8 @@
             <button type="button" id="listen-toggle" class="voice-btn" aria-pressed="false" aria-label="Toggle continuous microphone listening">
               Continuous: Off
             </button>
-            <button type="button" id="audio-settings-btn" class="icon-btn" title="Microphone, speech engine &amp; voice settings" aria-label="Microphone and speech settings" aria-expanded="false">
-              ⚙ Mic
+            <button type="button" id="audio-settings-btn" class="icon-btn" title="Microphone, speech engine &amp; voice settings" aria-label="Microphone and speech settings" aria-expanded="false" aria-controls="audio-settings-pop">
+              <span aria-hidden="true">⚙</span> Mic
             </button>
           </div>
 
@@ -199,7 +203,7 @@
             <div class="settings-grid">
               <label class="field-stack">
                 <span class="field-caption">Microphone device</span>
-                <select id="mic" aria-label="Microphone"><option value="">Default microphone</option></select>
+                <select id="mic" aria-label="Microphone device"><option value="">Default microphone</option></select>
               </label>
               <div class="field-stack">
                 <span class="field-caption">Speech engine</span>
@@ -216,8 +220,8 @@
           <!-- MIC LEVEL + LIVE TRANSCRIPT + LIFECYCLE -->
           <div class="voice-telemetry-box">
             <div class="mic-meter-row">
-              <span class="muted small-label">Mic level</span>
-              <progress id="mic-level" max="100" value="0"></progress>
+              <label for="mic-level" class="muted small-label">Mic level</label>
+              <progress id="mic-level" max="100" value="0" aria-label="Microphone input level"></progress>
               <span id="mic-level-val" class="mono muted small-label">0%</span>
             </div>
             <div class="transcript-row">
@@ -226,9 +230,9 @@
                 <span id="transcript" class="transcript-text" aria-live="polite">—</span>
                 <span id="asr-conf-pill" class="asr-conf-pill mono" hidden></span>
               </div>
-              <span id="lifecycle-chip" class="lifecycle-chip">Idle</span>
+              <span id="lifecycle-chip" class="lifecycle-chip" role="status" aria-live="polite">Idle</span>
             </div>
-            <p id="error" role="alert"></p>
+            <p id="error" role="alert" aria-live="assertive"></p>
           </div>
 
           <!-- AI ENEMY DETECTION & TACTICAL COUNTER BAR -->
@@ -248,12 +252,12 @@
             <div class="presets-head">
               <span class="muted small-label">Recent &amp; Saved Macros</span>
               <div class="presets-head-actions">
-                <button type="button" id="toggle-macro-editor" class="mini-btn" aria-expanded="false">Edit Macros</button>
+                <button type="button" id="toggle-macro-editor" class="mini-btn" aria-expanded="false" aria-controls="macro-editor">Edit Macros</button>
                 <button type="button" class="mini-btn danger-subtle" data-cmd="Cancel the next command" id="cancel-next-btn">Cancel Next</button>
               </div>
             </div>
-            <div class="presets" id="presets-row"></div>
-            <div class="presets macros-chips" id="macros-row"></div>
+            <div class="presets" id="presets-row" role="group" aria-label="Recent commands"></div>
+            <div class="presets macros-chips" id="macros-row" role="group" aria-label="Saved voice macros"></div>
 
             <!-- LOCAL MACRO EDITOR WITH LIVE TIMED-STEPS PREVIEW -->
             <div id="macro-editor" class="macro-editor" hidden>
@@ -278,24 +282,24 @@
         </section>
 
         <!-- ACTIVE QUEUE + COLLAPSIBLE HISTORY -->
-        <section id="queue-card" class="queue-card collapsed">
+        <section id="queue-card" class="queue-card collapsed" aria-labelledby="queue-heading">
           <div class="section-title queue-header">
             <div class="queue-summary-left">
-              <h2>Action Queue</h2>
-              <span id="pending" class="muted mono">empty</span>
+              <h2 id="queue-heading">Action Queue</h2>
+              <span id="pending" class="muted mono" aria-live="polite">empty</span>
             </div>
             <div class="actions">
-              <button id="toggle-history" type="button" class="mini-btn" aria-expanded="false">History (0)</button>
+              <button id="toggle-history" type="button" class="mini-btn" aria-expanded="false" aria-controls="history">History (0)</button>
               <button id="clear" type="button" class="mini-btn" hidden>Clear Queue</button>
             </div>
           </div>
-          <ul id="active-queue-list" class="active-queue-list" hidden></ul>
-          <ol id="history" hidden></ol>
+          <ul id="active-queue-list" class="active-queue-list" aria-label="Pending actions" hidden></ul>
+          <ol id="history" aria-label="Executed command history" hidden></ol>
         </section>
       </div>
 
       <!-- TAB 2: PHONE & SETUP -->
-      <div class="tab-panel" data-panel="phone" role="tabpanel" hidden>
+      <div id="panel-phone" class="tab-panel" data-panel="phone" role="tabpanel" aria-labelledby="tab-phone" tabindex="0" hidden>
         <section id="simulation-section">
           <div class="section-title">
             <h2>Simulation Controls</h2>
@@ -430,7 +434,7 @@
       </div>
 
       <!-- TAB 3: METRICS & LOGS -->
-      <div class="tab-panel" data-panel="metrics" role="tabpanel" hidden>
+      <div id="panel-metrics" class="tab-panel" data-panel="metrics" role="tabpanel" aria-labelledby="tab-metrics" tabindex="0" hidden>
         <section>
           <div class="section-title">
             <h2>Live Telemetry</h2>
@@ -444,22 +448,22 @@
           <div class="section-title">
             <h2>Timestamped Event Log</h2>
             <div class="filter-pills" role="group" aria-label="Filter events">
-              <button type="button" class="mini-btn active" data-filter="all">All</button>
-              <button type="button" class="mini-btn" data-filter="commands">Commands</button>
-              <button type="button" class="mini-btn" data-filter="errors">Errors</button>
-              <button type="button" class="mini-btn" data-filter="vision">Vision</button>
+              <button type="button" class="mini-btn active" data-filter="all" aria-pressed="true">All</button>
+              <button type="button" class="mini-btn" data-filter="commands" aria-pressed="false">Commands</button>
+              <button type="button" class="mini-btn" data-filter="errors" aria-pressed="false">Errors</button>
+              <button type="button" class="mini-btn" data-filter="vision" aria-pressed="false">Vision</button>
             </div>
           </div>
-          <ol id="event-log" class="event-log"></ol>
+          <ol id="event-log" class="event-log" aria-live="polite" aria-label="Timestamped events"></ol>
         </section>
       </div>
     </div>
   </main>
 
   <!-- LIVE MODE PRE-FLIGHT CONFIRMATION DIALOG -->
-  <dialog id="live-dialog" class="live-dialog" aria-labelledby="live-dialog-title">
+  <dialog id="live-dialog" class="live-dialog" aria-modal="true" aria-labelledby="live-dialog-title" aria-describedby="live-dialog-desc">
     <h2 id="live-dialog-title">Arm Live Phone Input?</h2>
-    <p class="muted">Live mode dispatches real ADB touches to your connected phone. All prerequisites must pass before arming:</p>
+    <p id="live-dialog-desc" class="muted">Live mode dispatches real ADB touches to your connected phone. All prerequisites must pass before arming:</p>
     <ul id="live-preflight-list" class="preflight-list"></ul>
     <p id="live-dialog-error" class="error-inline"></p>
     <div class="actions dialog-actions">

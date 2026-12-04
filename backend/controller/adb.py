@@ -16,8 +16,11 @@ GAME_PACKAGE = "com.supercell.clashroyale"
 
 def load_calibration() -> dict:
     for path in (LOCAL_CALIBRATION_PATH, CALIBRATION_PATH):
-        if path.is_file():
-            return json.loads(path.read_text(encoding="utf-8"))
+        if path.is_file() and not path.is_symlink():
+            try:
+                return json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
     return CalibrationConfig(
         arena=[
             0.068,
@@ -49,6 +52,8 @@ def reset_calibration() -> dict:
 
 
 def save_calibration(config: CalibrationConfig) -> dict:
+    if LOCAL_CALIBRATION_PATH.is_symlink():
+        raise ValueError("Refusing to write calibration through a symbolic link.")
     data = config.model_dump()
     for bounds in [data["arena"], *data["slots"], data["elixir"]]:
         if len(bounds) != 4 or not (0 <= bounds[0] < bounds[2] <= 1 and 0 <= bounds[1] < bounds[3] <= 1):
@@ -224,6 +229,34 @@ class RealGameController:
         self.slot_images = slot_images
         self.state_changed.set()
 
+    async def _await_deploy_confirmation(self, slot: int, prev_card, prev_image, cost: int, prev_elixir: int, ax: int, ay: int, sent_at: float) -> tuple[str, str]:
+        """Confirm card deployment using post-tap elixir drop and card slot rotation."""
+        deadline = monotonic() + 2.2
+        while self.live:
+            self.state_changed.clear()
+            after = self.latest_state
+            after_card = after.hand[slot - 1].card
+            if after.timestamp >= sent_at and after.connected and after.match_active:
+                known_rotation = bool(after_card and after_card != prev_card)
+                dropped = after.elixir_confidence >= 0.8 and after.elixir <= prev_elixir - max(1, cost - 1)
+                changed_image = False
+                if dropped and not after_card and prev_image is not None and self.slot_images:
+                    import cv2
+
+                    replacement = self.slot_images[slot - 1]
+                    similarity = cv2.matchTemplate(replacement, prev_image, cv2.TM_CCOEFF_NORMED)[0, 0]
+                    changed_image = replacement.std() >= 12 and similarity < 0.65
+                if (cost == 0 and known_rotation) or (dropped and (known_rotation or changed_image)):
+                    return "success", f"Verified slot {slot} at ({ax},{ay}) by card rotation and elixir."
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                break
+            try:
+                await asyncio.wait_for(self.state_changed.wait(), timeout=remaining)
+            except TimeoutError:
+                break
+        return "unconfirmed", f"Input sent to ({ax},{ay}); card rotation and elixir were not both confirmed."
+
     async def deploy(self, slot: int, position: Position) -> tuple[str, str]:
         st = self.latest_state
         sx, sy = slot_center(slot, self.calibration["slots"], st.screen_width, st.screen_height)
@@ -258,29 +291,4 @@ class RealGameController:
             if not self.live or not self.latest_state.match_active or not self.latest_state.connected:
                 return "unconfirmed", "Card selected, but placement was held because the match or controller changed."
             await self.adb.tap(ax, ay)
-        sent_at = time()
-        deadline = monotonic() + 2.2
-        while self.live:
-            self.state_changed.clear()
-            after = self.latest_state
-            after_card = after.hand[slot - 1].card
-            if after.timestamp >= sent_at and after.connected and after.match_active:
-                known_rotation = bool(after_card and after_card != prev_card)
-                dropped = after.elixir_confidence >= 0.8 and after.elixir <= prev_elixir - max(1, cost - 1)
-                changed_image = False
-                if dropped and not after_card and prev_image is not None and self.slot_images:
-                    import cv2
-
-                    replacement = self.slot_images[slot - 1]
-                    similarity = cv2.matchTemplate(replacement, prev_image, cv2.TM_CCOEFF_NORMED)[0, 0]
-                    changed_image = replacement.std() >= 12 and similarity < 0.65
-                if (cost == 0 and known_rotation) or (dropped and (known_rotation or changed_image)):
-                    return "success", f"Verified slot {slot} at ({ax},{ay}) by card rotation and elixir."
-            remaining = deadline - monotonic()
-            if remaining <= 0:
-                break
-            try:
-                await asyncio.wait_for(self.state_changed.wait(), timeout=remaining)
-            except TimeoutError:
-                break
-        return "unconfirmed", f"Input sent to ({ax},{ay}); card rotation and elixir were not both confirmed."
+        return await self._await_deploy_confirmation(slot, prev_card, prev_image, cost, prev_elixir, ax, ay, time())

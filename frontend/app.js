@@ -119,6 +119,11 @@ function setSegPair(activeBtn, inactiveBtn) {
   inactiveBtn.setAttribute("aria-pressed", "false");
 }
 
+function announce(message) {
+  const region = byId("sr-status");
+  if (region && message) region.textContent = message;
+}
+
 function buildCardSlot(card, elixir, isSelected) {
   const isUntaught = card.card == null && card.cost == null;
   const unaffordable = card.cost != null && elixir < card.cost;
@@ -133,6 +138,19 @@ function buildCardSlot(card, elixir, isSelected) {
   const btn = item("button", "", cls);
   btn.type = "button";
   btn.setAttribute("aria-pressed", String(isSelected));
+  const confPct = Math.round((card.confidence || 0) * 100);
+  if (card.card) {
+    btn.setAttribute(
+      "aria-label",
+      `Slot ${card.slot}: ${card.card}, ${card.cost} elixir, ${confPct}% confidence${unaffordable ? ", unaffordable" : ""}${isSelected ? ", selected" : ""}`
+    );
+  } else {
+    btn.disabled = true;
+    btn.setAttribute(
+      "aria-label",
+      isUntaught ? `Slot ${card.slot}: untaught card slot` : `Slot ${card.slot}: low recognition confidence`
+    );
+  }
 
   const top = item("div", "", "card-top");
   top.append(item("span", String(card.slot), "card-hotkey"));
@@ -207,6 +225,7 @@ function switchTab(target) {
     const active = b.dataset.tab === target;
     b.classList.toggle("active", active);
     b.setAttribute("aria-selected", String(active));
+    b.tabIndex = active ? 0 : -1;
   });
   document.querySelectorAll(".tab-panel").forEach(panel => {
     panel.hidden = panel.dataset.panel !== target;
@@ -215,8 +234,24 @@ function switchTab(target) {
   if (latestData) renderMarkers(latestData);
 }
 
-document.querySelectorAll(".tab-btn").forEach(btn => {
-  btn.onclick = () => switchTab(btn.dataset.tab);
+const tabButtons = [...document.querySelectorAll(".tab-btn")];
+tabButtons.forEach((btn, idx) => {
+  btn.onclick = () => {
+    switchTab(btn.dataset.tab);
+    announce(`Switched to ${btn.textContent.trim()} tab.`);
+  };
+  btn.addEventListener("keydown", event => {
+    let next = -1;
+    if (event.key === "ArrowRight") next = (idx + 1) % tabButtons.length;
+    else if (event.key === "ArrowLeft") next = (idx - 1 + tabButtons.length) % tabButtons.length;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = tabButtons.length - 1;
+    if (next >= 0) {
+      event.preventDefault();
+      switchTab(tabButtons[next].dataset.tab);
+      tabButtons[next].focus();
+    }
+  });
 });
 
 try {
@@ -1114,7 +1149,11 @@ fetch("/api/cards").then(response => response.json()).then(cards => {
 document.querySelectorAll("[data-filter]").forEach(btn => {
   btn.onclick = () => {
     eventFilter = btn.dataset.filter;
-    document.querySelectorAll("[data-filter]").forEach(b => b.classList.toggle("active", b === btn));
+    document.querySelectorAll("[data-filter]").forEach(b => {
+      const active = b === btn;
+      b.classList.toggle("active", active);
+      b.setAttribute("aria-pressed", String(active));
+    });
     renderEventLog();
   };
 });
@@ -1332,8 +1371,12 @@ function renderTerritoryState(data) {
   const card = activeCardName();
   const mode = cardPlacementMode(card, data);
 
-  byId("arena-tower-left").classList.toggle("destroyed", leftDown);
-  byId("arena-tower-right").classList.toggle("destroyed", rightDown);
+  const leftTowerEl = byId("arena-tower-left");
+  const rightTowerEl = byId("arena-tower-right");
+  leftTowerEl.classList.toggle("destroyed", leftDown);
+  leftTowerEl.setAttribute("aria-pressed", String(leftDown));
+  rightTowerEl.classList.toggle("destroyed", rightDown);
+  rightTowerEl.setAttribute("aria-pressed", String(rightDown));
 
   const lBtn = byId("tower-left-btn");
   const rBtn = byId("tower-right-btn");
@@ -1392,7 +1435,9 @@ function render(data) {
   badge.classList.toggle("live", data.mode === "Live" || data.stopped);
 
   document.querySelectorAll(".seg-btn").forEach(btn => {
-    btn.classList.toggle("active", btn.dataset.mode === data.mode);
+    const active = btn.dataset.mode === data.mode;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", String(active));
   });
 
   const blockers = liveBlockers(data);
@@ -1510,6 +1555,10 @@ function render(data) {
   byId("elixir").value = elixirAvailable ? state.elixir : 0;
   byId("elixir-bar").classList.toggle("unavailable", !elixirAvailable);
   byId("elixir-bar").setAttribute("aria-valuenow", elixirAvailable ? state.elixir.toFixed(1) : "0");
+  byId("elixir-bar").setAttribute(
+    "aria-valuetext",
+    elixirAvailable ? `${state.elixir.toFixed(1)} of 10 elixir` : "Elixir unavailable"
+  );
   byId("elixir-state-tag").hidden = elixirAvailable;
   byId("elixir-state-tag").textContent = !state.connected ? "Disconnected" : !state.match_active ? "Out of battle" : "Low confidence";
   byId("elixir-fill").style.width = elixirAvailable

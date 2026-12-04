@@ -51,12 +51,88 @@ class PhoneVideo:
                 self.frame = None
                 await asyncio.sleep(0.75)
 
+    async def _connect_socket(self, process, port: int):
+        reader = writer = None
+        for _ in range(35):
+            if process.returncode is not None:
+                detail = ""
+                if process.stderr:
+                    detail = (await process.stderr.read()).decode(errors="replace").strip()
+                raise RuntimeError(detail or "scrcpy-server exited before opening video.")
+            try:
+                reader, writer = await asyncio.open_connection("127.0.0.1", port)
+                if await asyncio.wait_for(reader.readexactly(1), 0.35) == b"\0":
+                    return reader, writer
+            except (OSError, asyncio.IncompleteReadError, TimeoutError):
+                pass
+            if writer:
+                writer.close()
+                try:
+                    await writer.wait_closed()
+                except OSError:
+                    pass
+                writer = None
+            await asyncio.sleep(0.08)
+        raise RuntimeError("The phone did not open the scrcpy video socket.")
+
+    async def _decode_stream(self, reader, process, av) -> None:
+        decoder = None
+        config = b""
+        while True:
+            try:
+                header = await asyncio.wait_for(reader.readexactly(12), 12)
+            except TimeoutError:
+                if process.returncode is not None:
+                    raise RuntimeError("scrcpy-server stopped unexpectedly.")
+                continue
+            marks, size = struct.unpack(">QI", header)
+            if marks & SESSION:
+                decoder = av.CodecContext.create("h264", "r")
+                decoder.thread_count = 1
+                config = b""
+                continue
+            if decoder is None or not 0 < size <= 8_000_000:
+                raise RuntimeError("Invalid packet in the scrcpy video stream.")
+            packet = await asyncio.wait_for(reader.readexactly(size), 4)
+            if marks & CONFIG:
+                config += packet
+                continue
+            received_at = time.time()
+            pictures = await asyncio.to_thread(decoder.decode, av.Packet(config + packet))
+            config = b""
+            if pictures:
+                self.frame = (pictures[-1], received_at)
+                self.sequence += 1
+                self.error = None
+                self.changed.set()
+
+    async def _cleanup_stream(self, writer, process, port: int | None, remote: str) -> None:
+        if writer:
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except OSError:
+                pass
+        if process and process.returncode is None:
+            try:
+                process.terminate()
+            except ProcessLookupError:
+                pass
+            await process.wait()
+        if port:
+            try:
+                await self.adb.run("forward", "--remove", f"tcp:{port}")
+            except (RuntimeError, OSError, TimeoutError):
+                pass
+        try:
+            await self.adb.run("shell", "rm", "-f", remote)
+        except (RuntimeError, OSError, TimeoutError):
+            pass
+
     async def read_stream(self, av, server):
         session = f"{secrets.randbits(31):08x}"
         remote = f"/data/local/tmp/autoclash-{session}.jar"
-        port = None
-        process = None
-        writer = None
+        port = process = writer = None
         try:
             await self.adb.run("push", str(server), remote, timeout=10)
             response = await self.adb.run("forward", "tcp:0", f"localabstract:scrcpy_{session}")
@@ -70,80 +146,9 @@ class PhoneVideo:
                 stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
-            reader = None
-            for _ in range(35):
-                if process.returncode is not None:
-                    detail = ""
-                    if process.stderr:
-                        detail = (await process.stderr.read()).decode(errors="replace").strip()
-                    raise RuntimeError(detail or "scrcpy-server exited before opening video.")
-                try:
-                    reader, writer = await asyncio.open_connection("127.0.0.1", port)
-                    if await asyncio.wait_for(reader.readexactly(1), 0.35) == b"\0":
-                        break
-                except (OSError, asyncio.IncompleteReadError, TimeoutError):
-                    pass
-                if writer:
-                    writer.close()
-                    try:
-                        await writer.wait_closed()
-                    except OSError:
-                        pass
-                    writer = None
-                await asyncio.sleep(0.08)
-            else:
-                raise RuntimeError("The phone did not open the scrcpy video socket.")
+            reader, writer = await self._connect_socket(process, port)
             if await asyncio.wait_for(reader.readexactly(4), 4) != b"h264":
                 raise RuntimeError("The phone returned an unsupported video codec.")
-
-            decoder = None
-            config = b""
-            while True:
-                try:
-                    header = await asyncio.wait_for(reader.readexactly(12), 12)
-                except TimeoutError:
-                    if process.returncode is not None:
-                        raise RuntimeError("scrcpy-server stopped unexpectedly.")
-                    continue
-                marks, size = struct.unpack(">QI", header)
-                if marks & SESSION:
-                    decoder = av.CodecContext.create("h264", "r")
-                    decoder.thread_count = 1
-                    config = b""
-                    continue
-                if decoder is None or not 0 < size <= 8_000_000:
-                    raise RuntimeError("Invalid packet in the scrcpy video stream.")
-                packet = await asyncio.wait_for(reader.readexactly(size), 4)
-                if marks & CONFIG:
-                    config += packet
-                    continue
-                received_at = time.time()
-                pictures = await asyncio.to_thread(decoder.decode, av.Packet(config + packet))
-                config = b""
-                if pictures:
-                    self.frame = (pictures[-1], received_at)
-                    self.sequence += 1
-                    self.error = None
-                    self.changed.set()
+            await self._decode_stream(reader, process, av)
         finally:
-            if writer:
-                writer.close()
-                try:
-                    await writer.wait_closed()
-                except OSError:
-                    pass
-            if process and process.returncode is None:
-                try:
-                    process.terminate()
-                except ProcessLookupError:
-                    pass
-                await process.wait()
-            if port:
-                try:
-                    await self.adb.run("forward", "--remove", f"tcp:{port}")
-                except (RuntimeError, OSError, TimeoutError):
-                    pass
-            try:
-                await self.adb.run("shell", "rm", "-f", remote)
-            except (RuntimeError, OSError, TimeoutError):
-                pass
+            await self._cleanup_stream(writer, process, port, remote)

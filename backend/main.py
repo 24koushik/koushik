@@ -1,14 +1,16 @@
 import asyncio
 import json
+import logging
 import os
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlparse
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend.controller.adb import (
@@ -51,9 +53,22 @@ from backend.voice.tts import SpokenConfirmation
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS_CARDS = ROOT / "assets" / "cards"
 PREFERRED_PHONE = ROOT / "data" / "phone.local.json"
+_LOGGER = logging.getLogger(__name__)
+_LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _is_allowed_origin(origin: str | None) -> bool:
+    """Permit missing Origin (non-browser clients) or loopback same-machine browser origins."""
+    if not origin:
+        return True
+    parsed = urlparse(origin)
+    return parsed.scheme in {"http", "https"} and (parsed.hostname or "").lower() in _LOCAL_HOSTS
 
 
 def save_preferred_phone(serial=None, size=None, model=None):
+    """Atomically store the last connected ADB device preferences without following symlinks."""
+    if PREFERRED_PHONE.is_symlink():
+        raise RuntimeError("Refusing to write phone preferences through a symbolic link.")
     settings = {"serial": serial, "size": size, "model": model}
     temp = PREFERRED_PHONE.with_suffix(".tmp")
     temp.write_text(json.dumps(settings), encoding="utf-8")
@@ -149,7 +164,9 @@ app = FastAPI(title="AutoClashRoyale", lifespan=lifespan)
 
 @app.middleware("http")
 async def _security_headers(request, call_next):
-    """Attach standard browser hardening headers to every HTTP response."""
+    """Enforce same-origin state mutations and attach browser security headers."""
+    if request.method in {"POST", "PUT", "PATCH", "DELETE"} and not _is_allowed_origin(request.headers.get("origin")):
+        return JSONResponse({"detail": "Cross-origin state mutation forbidden."}, status_code=403)
     response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
@@ -161,6 +178,8 @@ async def _security_headers(request, call_next):
         "img-src 'self' data: blob:; connect-src 'self' ws: wss:; "
         "object-src 'none'; frame-ancestors 'none'; base-uri 'self'",
     )
+    if request.url.path.startswith("/api/"):
+        response.headers.setdefault("Cache-Control", "no-store")
     return response
 
 
@@ -429,7 +448,8 @@ async def devices():
         app.state.device_models = {item["serial"]: item["model"] for item in adb}
         adb_issue = None
     except (RuntimeError, OSError, TimeoutError) as error:
-        adb, adb_issue = [], str(error)
+        _LOGGER.warning("Failed to list ADB devices: %s", error)
+        adb, adb_issue = [], "Unable to query ADB devices."
     try:
         import sounddevice as sd
 
@@ -449,7 +469,8 @@ async def adb_connect(body: AdbAddress):
     try:
         output = await app.state.adb.connect(body.address.strip())
     except (RuntimeError, OSError, TimeoutError) as error:
-        raise HTTPException(502, str(error)) from error
+        _LOGGER.warning("ADB connect failed for %s: %s", body.address, error)
+        raise HTTPException(502, "ADB wireless connect failed.") from error
     return {"message": output}
 
 
@@ -506,7 +527,8 @@ async def touch_phone(body: TouchInput):
             await engine.game.adb.tap(px, py)
             msg = f"Tapped ({px},{py}) on phone"
     except (RuntimeError, OSError, TimeoutError) as error:
-        raise HTTPException(502, str(error)) from error
+        _LOGGER.warning("ADB touch execution failed: %s", error)
+        raise HTTPException(502, "ADB touch command failed.") from error
     engine.emit("touch", action=body.action, x=px, y=py, x2=px2, y2=py2, live=True, message=msg)
     return {"executed": True, "mode": "Live", "x": px, "y": py, "x2": px2, "y2": py2, "message": msg}
 
@@ -696,7 +718,8 @@ async def connect_controller(body: ControllerConnect):
         try:
             w, h = await adb.screen_size()
         except (RuntimeError, OSError, TimeoutError) as error:
-            raise HTTPException(502, f"Failed to connect: {error}") from error
+            _LOGGER.warning("Failed to connect to ADB serial %s: %s", body.serial, error)
+            raise HTTPException(502, "Failed to connect to ADB device.") from error
         save_preferred_phone(body.serial, (w, h), app.state.device_models.get(body.serial))
         await halt_controller()
         await stop_capture()
@@ -721,14 +744,8 @@ async def disconnect_controller():
         return snapshot()
 
 
-@app.post("/api/listening/start")
-async def start_listening(body: Microphone):
-    engine, voice = app.state.engine, app.state.voice
-    if app.state.connection_lock.locked():
-        raise HTTPException(409, "Wait for the phone mode to finish changing.")
-    if engine.stopped:
-        raise HTTPException(409, "Resume before starting the microphone.")
-
+def _build_voice_callback(engine: Engine, voice):
+    """Build callback translating live speech transcripts into validated engine submissions."""
     def transcription(text, final, accepted, confidence, latency):
         if not voice.listening or engine.stopped:
             return
@@ -741,17 +758,29 @@ async def start_listening(body: Microphone):
             confidence=confidence,
             latency_ms=latency,
         )
-        if accepted:
-            if getattr(app.state, "require_wake_word", False):
-                norm = normalize(text)
-                wake_prefixes = ("drop ", "play ", "deploy ", "place ", "put ")
-                if norm not in CONTROL and not norm.startswith(wake_prefixes):
-                    return
-            try:
-                engine.submit(text, from_voice=True, speech_latency_ms=latency)
-            except ValueError as error:
-                if len(text.split()) >= 2:
-                    engine.emit("voice_error", message=str(error))
+        if not accepted:
+            return
+        if getattr(app.state, "require_wake_word", False):
+            norm = normalize(text)
+            wake_prefixes = ("drop ", "play ", "deploy ", "place ", "put ")
+            if norm not in CONTROL and not norm.startswith(wake_prefixes):
+                return
+        try:
+            engine.submit(text, from_voice=True, speech_latency_ms=latency)
+        except ValueError as error:
+            if len(text.split()) >= 2:
+                engine.emit("voice_error", message=str(error))
+
+    return transcription
+
+
+@app.post("/api/listening/start")
+async def start_listening(body: Microphone):
+    engine, voice = app.state.engine, app.state.voice
+    if app.state.connection_lock.locked():
+        raise HTTPException(409, "Wait for the phone mode to finish changing.")
+    if engine.stopped:
+        raise HTTPException(409, "Resume before starting the microphone.")
 
     try:
         model_path = os.getenv(app.state.voice_model_env)
@@ -761,12 +790,13 @@ async def start_listening(body: Microphone):
         voice.listen(
             model_path,
             body.device,
-            transcription,
+            _build_voice_callback(engine, voice),
             lambda message: engine.emit("voice_error", message=message),
             mode=body.mode,
         )
     except Exception as error:
-        raise HTTPException(503, str(error)) from error
+        _LOGGER.warning("Speech engine startup failed: %s", error)
+        raise HTTPException(503, "Speech recognition engine could not start.") from error
     return {"status": "starting"}
 
 
@@ -788,6 +818,9 @@ async def stop_listening():
 
 @app.websocket("/ws/events")
 async def events(socket: WebSocket):
+    if not _is_allowed_origin(socket.headers.get("origin")):
+        await socket.close(code=1008)
+        return
     await socket.accept()
     try:
         while True:

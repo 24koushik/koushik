@@ -6,7 +6,7 @@
   --border: rgba(148, 163, 184, 0.14);
   --border-strong: rgba(56, 189, 248, 0.48);
   --text: #eef3fb;
-  --muted: #8a9ab5;
+  --muted: #9fb0cc;
   --blue: #38bdf8;
   --blue-dim: rgba(56, 189, 248, 0.14);
   --violet: #a855f7;
@@ -23,6 +23,40 @@
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.skip-link {
+  position: fixed;
+  left: -9999px;
+  top: 8px;
+  z-index: 100;
+  background: #0284c7;
+  color: #ffffff;
+  font-weight: 700;
+  padding: 8px 14px;
+  border-radius: 8px;
+  text-decoration: none;
+  border: 2px solid #bae6fd;
+}
+.skip-link:focus {
+  left: 12px;
+}
+
+:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
 
 body {
   margin: 0;
@@ -392,7 +426,8 @@ main.expanded-screen #arena {
   transform: translate(-50%, -50%);
   border: 2px solid rgba(255, 255, 255, 0.22);
 }
-.tower.enemy { background: #be123c; top: 23%; cursor: pointer; }
+.tower.enemy { background: #be123c; top: 23%; cursor: pointer; padding: 0; }
+.tower.enemy:focus-visible { z-index: 5; box-shadow: 0 0 0 3px var(--blue); }
 .tower.enemy.destroyed {
   background: rgba(127, 29, 29, 0.28);
   border-color: rgba(248, 113, 113, 0.55);
@@ -1308,5 +1343,19 @@ dialog.live-dialog::backdrop { background: rgba(4, 6, 11, 0.78); backdrop-filter
   *, *::before, *::after {
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --border: rgba(203, 213, 225, 0.42);
+    --muted: #cbd5e1;
+  }
+  :focus-visible {
+    outline: 3px solid #7dd3fc;
+    outline-offset: 2px;
+  }
+  .grid-cell {
+    border-color: rgba(125, 211, 252, 0.32);
   }
 }
