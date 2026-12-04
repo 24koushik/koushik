@@ -3,12 +3,79 @@ const ms = value => value == null ? "—" : value.toFixed(1) + " ms";
 let latestEvent = 0;
 let latestData = null;
 let selectedPhone = null;
+let selectedCard = null;
+let mouseMode = "deploy";
+let latestPointer = null;
+let lastPointerSentAt = 0;
+let touchDrag = null;
 let calibrationFrame = null;
 let dragStart = null;
 let pendingBounds = null;
 let currentDeviceMessage = "";
 let deviceActionError = "";
 let previewRetryAt = 0;
+
+function activeCardName() {
+  if (selectedCard) return selectedCard;
+  const hand = latestData?.state?.hand || [];
+  const firstKnown = hand.find(c => c.card);
+  return firstKnown ? firstKnown.card : "Valkyrie";
+}
+
+function arenaRect(data = latestData) {
+  const arenaEl = byId("arena");
+  const w = arenaEl.clientWidth;
+  const h = arenaEl.clientHeight;
+  if (!data || data.mode === "Simulation" || !data.frame_available || !data.calibration?.arena) {
+    return {left: 0, top: 0, width: w, height: h, screenLeft: 0, screenTop: 0, screenWidth: w, screenHeight: h};
+  }
+  const rect = imageBoxRect(byId("capture"), arenaEl);
+  const [al, at, ar, ab] = data.calibration.arena;
+  return {
+    left: rect.left + al * rect.width,
+    top: rect.top + at * rect.height,
+    width: (ar - al) * rect.width,
+    height: (ab - at) * rect.height,
+    screenLeft: rect.left,
+    screenTop: rect.top,
+    screenWidth: rect.width,
+    screenHeight: rect.height,
+  };
+}
+
+function layoutArenaGrid(data = latestData) {
+  const grid = byId("arena-grid");
+  if (!grid) return;
+  const box = arenaRect(data);
+  Object.assign(grid.style, {
+    left: box.left + "px",
+    top: box.top + "px",
+    width: Math.max(0, box.width) + "px",
+    height: Math.max(0, box.height) + "px",
+  });
+}
+
+function showDeployPointer(card, position) {
+  const el = byId("deploy-pointer");
+  if (!el || !position) return;
+  const box = arenaRect(latestData);
+  el.style.left = (box.left + position.x * box.width) + "px";
+  el.style.top = (box.top + position.y * box.height) + "px";
+  const prefix = latestData?.mode === "Dry Run" ? "[Dry Run] " : "";
+  el.querySelector("span").textContent = `${prefix}${card} → ${position.zone}`;
+  el.hidden = false;
+}
+
+function showTouchRipple(clientX, clientY) {
+  const ripple = byId("touch-ripple");
+  const rect = byId("arena").getBoundingClientRect();
+  if (!ripple) return;
+  ripple.style.left = (clientX - rect.left) + "px";
+  ripple.style.top = (clientY - rect.top) + "px";
+  ripple.hidden = false;
+  clearTimeout(ripple._timer);
+  ripple._timer = setTimeout(() => { ripple.hidden = true; }, 450);
+}
 
 function buildArenaGrid() {
   const grid = byId("arena-grid");
@@ -18,16 +85,31 @@ function buildArenaGrid() {
   for (let r = 0; r < rows.length; r++) {
     for (let c = 1; c <= 6; c++) {
       const label = rows[r] + c;
+      const gx = Number(((c - 0.5) / 6).toFixed(4));
+      const gy = Number(((r + 0.5) / 8).toFixed(4));
       const cell = document.createElement("button");
       cell.type = "button";
       cell.className = "grid-cell" + (r === 3 ? " river-top" : "") + (r === 4 ? " river-bot" : "");
       cell.textContent = label;
-      cell.title = `Grid ${label}`;
-      cell.onclick = () => {
-        const input = byId("text");
-        const cur = input.value.trim();
-        input.value = cur ? `${cur.replace(/\s+[A-Ha-h][1-6]$/, "")} ${label}` : `Valkyrie ${label}`;
-        input.focus();
+      cell.title = `Deploy at ${label} (Shift+click to edit command)`;
+      cell.onclick = async event => {
+        if (mouseMode === "touch" && latestData?.mode !== "Simulation") return;
+        const card = activeCardName();
+        if (event.shiftKey) {
+          const input = byId("text");
+          const cur = input.value.trim();
+          input.value = cur ? `${cur.replace(/\s+[A-Ha-h][1-6]$/, "")} ${label}` : `${card} ${label}`;
+          input.focus();
+          return;
+        }
+        latestPointer = {zone: label, x: gx, y: gy};
+        showDeployPointer(card, latestPointer);
+        byId("error").textContent = "";
+        try {
+          await post("commands", {text: `${card} ${label}`, pointer: latestPointer});
+        } catch (error) {
+          byId("error").textContent = error.message;
+        }
       };
       cells.push(cell);
     }
@@ -43,6 +125,98 @@ if (byId("toggle-grid")) {
     byId("toggle-grid").textContent = grid.hidden ? "Grid: Off" : "Grid: On";
   };
 }
+
+if (byId("mouse-mode")) {
+  byId("mouse-mode").onclick = () => {
+    mouseMode = mouseMode === "deploy" ? "touch" : "deploy";
+    const btn = byId("mouse-mode");
+    const touchOn = mouseMode === "touch";
+    btn.textContent = touchOn ? "Mouse: Touch Phone" : "Mouse: Deploy";
+    btn.classList.toggle("touch-on", touchOn);
+    byId("arena").classList.toggle("touch-active", touchOn && latestData?.mode !== "Simulation");
+  };
+}
+
+function clamp01(v) { return Math.min(1, Math.max(0, v)); }
+
+function coordsFromEvent(event) {
+  const arenaRectBox = byId("arena").getBoundingClientRect();
+  const box = arenaRect(latestData);
+  const localX = event.clientX - arenaRectBox.left;
+  const localY = event.clientY - arenaRectBox.top;
+  const screenX = clamp01((localX - box.screenLeft) / Math.max(1, box.screenWidth));
+  const screenY = clamp01((localY - box.screenTop) / Math.max(1, box.screenHeight));
+  const ax = clamp01((localX - box.left) / Math.max(1, box.width));
+  const ay = clamp01((localY - box.top) / Math.max(1, box.height));
+  const col = Math.min(6, Math.max(1, Math.floor(ax * 6) + 1));
+  const rowIdx = Math.min(7, Math.max(0, Math.floor(ay * 8)));
+  const grid = "ABCDEFGH"[rowIdx] + col;
+  return {screenX, screenY, ax, ay, grid};
+}
+
+const arenaEl = byId("arena");
+arenaEl.addEventListener("pointermove", event => {
+  const {screenX, screenY, ax, ay, grid} = coordsFromEvent(event);
+  latestPointer = {zone: grid, x: Number(ax.toFixed(4)), y: Number(ay.toFixed(4))};
+  const readout = byId("pointer-readout");
+  if (latestData && latestData.mode !== "Simulation") {
+    const px = Math.round(screenX * ((latestData.state?.screen_width || 1080) - 1));
+    const py = Math.round(screenY * ((latestData.state?.screen_height || 2340) - 1));
+    readout.textContent = mouseMode === "touch"
+      ? `Phone touch pointer: (${px}, ${py}) · click to tap, drag to swipe`
+      : `Arena pointer: ${grid} (${px}, ${py}) · click cell or say "${activeCardName()} ${grid}" / "${activeCardName()} here"`;
+  } else {
+    readout.textContent = `Arena pointer: ${grid} · click cell or say "${activeCardName()} ${grid}" / "${activeCardName()} here"`;
+  }
+  const now = Date.now();
+  if (now - lastPointerSentAt >= 100) {
+    lastPointerSentAt = now;
+    post("pointer", latestPointer).catch(() => {});
+  }
+});
+
+arenaEl.addEventListener("pointerdown", event => {
+  if (mouseMode !== "touch" || !latestData || latestData.mode === "Simulation") return;
+  if (!latestData.frame_available) return;
+  const {screenX, screenY} = coordsFromEvent(event);
+  touchDrag = {x: screenX, y: screenY, clientX: event.clientX, clientY: event.clientY};
+  arenaEl.setPointerCapture(event.pointerId);
+});
+
+arenaEl.addEventListener("pointerup", async event => {
+  if (touchDrag && mouseMode === "touch" && latestData?.mode !== "Simulation") {
+    const start = touchDrag;
+    touchDrag = null;
+    const {screenX, screenY} = coordsFromEvent(event);
+    const dist = Math.hypot(event.clientX - start.clientX, event.clientY - start.clientY);
+    showTouchRipple(event.clientX, event.clientY);
+    byId("error").textContent = "";
+    try {
+      const payload = dist >= 12
+        ? {action: "swipe", x: start.x, y: start.y, x2: screenX, y2: screenY}
+        : {action: "tap", x: screenX, y: screenY};
+      const res = await post("controller/touch", payload);
+      byId("devices-status").textContent = res.message;
+    } catch (error) {
+      byId("error").textContent = error.message;
+    }
+    return;
+  }
+  if (mouseMode === "deploy" && (event.target === arenaEl || event.target === byId("capture"))) {
+    const {ax, ay, grid} = coordsFromEvent(event);
+    const card = activeCardName();
+    latestPointer = {zone: grid, x: Number(ax.toFixed(4)), y: Number(ay.toFixed(4))};
+    showDeployPointer(card, latestPointer);
+    byId("error").textContent = "";
+    try {
+      await post("commands", {text: `${card} here`, pointer: latestPointer});
+    } catch (error) {
+      byId("error").textContent = error.message;
+    }
+  }
+});
+
+arenaEl.addEventListener("pointercancel", () => { touchDrag = null; });
 
 async function api(method, path, body) {
   const response = await fetch("/api/" + path, {
@@ -68,12 +242,12 @@ function handle(action, errorTarget = "error") {
 }
 
 byId("command").onsubmit = handle(async () => {
-  await post("commands", {text: byId("text").value});
+  await post("commands", {text: byId("text").value, pointer: latestPointer});
   byId("text").value = "";
 });
 
 document.querySelectorAll(".preset").forEach(btn => {
-  btn.onclick = handle(() => post("commands", {text: btn.dataset.cmd}));
+  btn.onclick = handle(() => post("commands", {text: btn.dataset.cmd, pointer: latestPointer}));
 });
 
 for (const [id, path] of Object.entries({
@@ -104,7 +278,10 @@ byId("expand-screen").onclick = () => {
   const main = document.querySelector("main");
   const expanded = main.classList.toggle("expanded-screen");
   byId("expand-screen").textContent = expanded ? "Compact" : "Expand";
-  if (latestData) renderMarkers(latestData);
+  if (latestData) {
+    layoutArenaGrid(latestData);
+    renderMarkers(latestData);
+  }
 };
 
 byId("debug-feed").onchange = () => {
@@ -142,6 +319,22 @@ byId("target-mode").onchange = async () => {
     byId("target-mode").value = latestData.mode;
     deviceActionError = error.message;
     byId("devices-status").textContent = deviceActionError;
+    byId("error").textContent = error.message;
+  }
+};
+
+byId("quick-live-toggle").onclick = async () => {
+  if (!latestData || latestData.mode === "Simulation") return;
+  const requested = latestData.mode === "Live" ? "Dry Run" : "Live";
+  deviceActionError = "";
+  byId("error").textContent = "";
+  try {
+    const state = await post("mode", {mode: requested});
+    render(state);
+  } catch (error) {
+    deviceActionError = error.message;
+    byId("devices-status").textContent = deviceActionError;
+    byId("error").textContent = error.message;
   }
 };
 
@@ -414,7 +607,7 @@ function positionArenaGrid(data) {
 }
 
 function renderMarkers(data) {
-  positionArenaGrid(data);
+  layoutArenaGrid(data);
   const phoneMode = data.mode !== "Simulation";
   const markersEl = byId("markers");
   if (phoneMode && (!byId("show-phone-markers").checked || !data.frame_available || !data.calibration?.arena)) {
@@ -426,26 +619,17 @@ function renderMarkers(data) {
     .slice(0, 5)
     .reverse();
 
-  if (!phoneMode) {
-    markersEl.replaceChildren(...rows.map(row => {
-      const marker = item("div", `${row.card} (${row.position.zone})`, "marker");
-      marker.style.left = row.position.x * 100 + "%";
-      marker.style.top = row.position.y * 100 + "%";
-      return marker;
-    }));
-    return;
-  }
-
-  const arena = data.calibration.arena;
-  const rect = imageBoxRect(byId("capture"), byId("arena"));
+  const box = arenaRect(data);
   markersEl.replaceChildren(...rows.map(row => {
-    const nx = arena[0] + row.position.x * (arena[2] - arena[0]);
-    const ny = arena[1] + row.position.y * (arena[3] - arena[1]);
     const marker = item("div", `${row.card} (${row.position.zone})`, "marker");
-    marker.style.left = (rect.left + nx * rect.width) + "px";
-    marker.style.top = (rect.top + ny * rect.height) + "px";
+    marker.style.left = (box.left + row.position.x * box.width) + "px";
+    marker.style.top = (box.top + row.position.y * box.height) + "px";
     return marker;
   }));
+  if (rows.length) {
+    const latest = rows[rows.length - 1];
+    showDeployPointer(latest.card, latest.position);
+  }
 }
 
 function renderSetupStatus(data) {
@@ -508,10 +692,19 @@ function render(data) {
   }
 
   byId("feed-toggles").hidden = !phoneMode;
+  byId("mouse-mode").hidden = !phoneMode;
+  byId("arena").classList.toggle("touch-active", phoneMode && mouseMode === "touch");
   byId("simulation-section").hidden = phoneMode;
 
   if (phoneMode && document.activeElement !== byId("target-mode")) {
     byId("target-mode").value = data.mode;
+  }
+  const liveBtn = byId("quick-live-toggle");
+  liveBtn.hidden = !phoneMode;
+  if (phoneMode) {
+    const isLive = data.mode === "Live";
+    liveBtn.textContent = isLive ? "Live Taps ON (Switch to Dry Run)" : "Go Live (Enable Phone Taps)";
+    liveBtn.className = isLive ? "live-on" : "live-cta";
   }
 
   byId("listen").disabled = data.listening;
@@ -522,10 +715,19 @@ function render(data) {
   byId("elixir").value = state.elixir;
 
   byId("hand").replaceChildren(...state.hand.map(card => {
-    const node = item("div", card.card ?? "Unknown", "card");
+    const isSelected = Boolean(card.card && selectedCard === card.card);
+    const cls = "card" + (card.card ? " selectable" : "") + (isSelected ? " selected" : "");
+    const node = item("div", card.card ?? "Unknown", cls);
     node.append(item("small", card.cost == null
       ? "Slot " + card.slot
       : `${card.cost} elixir · ${Math.round(card.confidence * 100)}%`));
+    if (card.card) {
+      node.title = `Click to select ${card.card} for grid/pointer deploy`;
+      node.onclick = () => {
+        selectedCard = selectedCard === card.card ? null : card.card;
+        if (latestData) render(latestData);
+      };
+    }
     return node;
   }));
 
@@ -606,6 +808,9 @@ function render(data) {
   const logList = byId("event-log");
   for (const event of data.events) {
     if (event.sequence <= latestEvent) continue;
+    if (event.type === "parsed") {
+      byId("error").textContent = "";
+    }
     if (event.type === "transcription") {
       const conf = event.confidence == null ? "" : ` (${Math.round(event.confidence * 100)}%)`;
       byId("transcript").textContent = `"${event.text}" · ${event.final ? "final" : "partial"}${conf} · ${ms(event.latency_ms)}`;

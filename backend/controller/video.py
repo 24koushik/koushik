@@ -24,7 +24,8 @@ class PhoneVideo:
         configured = os.getenv("SCRCPY_SERVER_PATH")
         if configured:
             return Path(configured)
-        return Path(self.adb.executable).parent / "scrcpy-server" if self.adb.executable else None
+        exe = getattr(self.adb, "executable", None)
+        return Path(exe).parent / "scrcpy-server" if exe else None
 
     async def wait_for_frame(self, after, timeout):
         if self.sequence == after:

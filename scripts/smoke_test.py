@@ -10,6 +10,7 @@ from backend.main import app
 
 def main():
     with TestClient(app) as client:
+        client.post("/api/controller/disconnect")
         assert client.get("/api/health").json()["status"] == "ok"
         res = client.post("/api/commands", json={"text": "Valkyrie middle, then Fireball right bridge"})
         assert res.status_code == 200, res.text

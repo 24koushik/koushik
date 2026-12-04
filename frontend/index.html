@@ -14,6 +14,7 @@
       <p id="status">Connecting...</p>
     </div>
     <div class="actions">
+      <button id="quick-live-toggle" type="button" hidden>Go Live (Enable Taps)</button>
       <button id="resume">Resume</button>
       <button id="stop" class="danger">Emergency Stop</button>
     </div>
@@ -25,6 +26,7 @@
         <h2 id="feed-heading">Live Arena <span id="mode" class="sub-label">Simulation</span></h2>
         <div class="screen-toolbar">
           <span id="stream-pill" class="stream-pill" hidden></span>
+          <button type="button" id="mouse-mode" class="mini-btn" hidden>Mouse: Deploy</button>
           <button type="button" id="toggle-grid" class="mini-btn">Grid: On</button>
           <button id="expand-screen" type="button" class="mini-btn">Expand</button>
           <span id="state-updated" class="muted"></span>
@@ -41,6 +43,11 @@
         <p id="feed-placeholder" hidden>Waiting for the phone screen…</p>
         <div id="arena-grid"></div>
         <div id="markers"></div>
+        <div id="deploy-pointer" hidden><i></i><span></span></div>
+        <div id="touch-ripple" hidden></div>
+      </div>
+      <div class="screen-meta-row">
+        <span id="pointer-readout" class="muted">Click a card below, then click the grid or say “&lt;card&gt; E3” / “&lt;card&gt; here”.</span>
       </div>
       <div class="feed-toggles" id="feed-toggles" hidden>
         <label class="muted"><input type="checkbox" id="debug-feed"> Show detection overlay</label>

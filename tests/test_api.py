@@ -4,8 +4,11 @@ from unittest.mock import AsyncMock
 from backend.main import app
 
 
-def test_api_and_websocket_pipeline():
+def test_api_and_websocket_pipeline(monkeypatch, tmp_path):
+    monkeypatch.setattr("backend.main.PREFERRED_PHONE", tmp_path / "phone.json")
+    monkeypatch.setattr("backend.controller.adb.LOCAL_CALIBRATION_PATH", tmp_path / "calibration.local.json")
     with TestClient(app) as client:
+        client.post("/api/controller/disconnect")
         health = client.get("/api/health")
         assert health.status_code == 200
         assert health.json()["status"] == "ok"
@@ -152,4 +155,64 @@ def test_adb_network_connect_and_calibration_tools(monkeypatch, tmp_path):
 
         reset = client.post("/api/calibration/reset")
         assert reset.status_code == 200
+        assert client.post("/api/controller/disconnect").status_code == 200
+
+
+def test_mouse_touch_and_pointer_deployment(monkeypatch, tmp_path):
+    import cv2
+    import numpy as np
+    from time import sleep
+
+    from backend.controller.adb import AdbController
+
+    image = np.zeros((240, 108, 3), dtype=np.uint8)
+    _, encoded = cv2.imencode(".png", image)
+    png = encoded.tobytes()
+
+    monkeypatch.setattr("backend.main.PREFERRED_PHONE", tmp_path / "phone.json")
+    monkeypatch.setattr(AdbController, "screen_size", AsyncMock(return_value=(108, 240)))
+    monkeypatch.setattr(AdbController, "capture", AsyncMock(return_value=png))
+    tap = AsyncMock()
+    swipe = AsyncMock()
+    monkeypatch.setattr(AdbController, "tap", tap)
+    monkeypatch.setattr(AdbController, "swipe", swipe)
+
+    with TestClient(app) as client:
+        # Pointer-based deployment in simulation
+        ptr = client.post("/api/pointer", json={"x": 0.42, "y": 0.68, "zone": "F3"})
+        assert ptr.status_code == 200
+        cmd = client.post("/api/commands", json={"text": "Valkyrie here"})
+        assert cmd.status_code == 200
+        assert cmd.json()["commands"][0]["position"]["zone"] == "F3"
+
+        # Phone touch in Dry Run does not tap device
+        assert client.post("/api/controller/connect", json={"serial": "test-usb", "mode": "Dry Run"}).status_code == 200
+        for _ in range(40):
+            if client.get("/api/state").json()["state"]["connected"]:
+                break
+            sleep(0.02)
+
+        dry_tap = client.post("/api/controller/touch", json={"action": "tap", "x": 0.5, "y": 0.5})
+        assert dry_tap.status_code == 200
+        assert dry_tap.json()["executed"] is False
+        tap.assert_not_called()
+
+        # Live touch forwards tap & swipe to ADB when ALLOW_LIVE_INPUT=1 and Live mode
+        monkeypatch.setenv("ALLOW_LIVE_INPUT", "1")
+        app.state.engine.mode = "Live"
+        app.state.engine.game.live = True
+
+        live_tap = client.post("/api/controller/touch", json={"action": "tap", "x": 0.5, "y": 0.5})
+        assert live_tap.status_code == 200
+        assert live_tap.json()["executed"] is True
+        tap.assert_awaited_once()
+
+        live_swipe = client.post(
+            "/api/controller/touch",
+            json={"action": "swipe", "x": 0.5, "y": 0.8, "x2": 0.5, "y2": 0.2},
+        )
+        assert live_swipe.status_code == 200
+        assert live_swipe.json()["executed"] is True
+        swipe.assert_awaited_once()
+
         assert client.post("/api/controller/disconnect").status_code == 200

@@ -62,6 +62,7 @@ class Engine:
         self.stop_listening = lambda: None
         self.announce = lambda message: None
         self.previous_position: Position | None = None
+        self.pointer_position: Position | None = None
 
         self._last_voice_text = ""
         self._last_voice_at = 0.0
@@ -88,7 +89,13 @@ class Engine:
         self.sequence += 1
         self.events.append({"sequence": self.sequence, "type": kind, **data})
 
-    def submit(self, text: str, from_voice: bool = False, speech_latency_ms: float = 0.0) -> list[Command]:
+    def submit(
+        self,
+        text: str,
+        from_voice: bool = False,
+        speech_latency_ms: float = 0.0,
+        pointer: Position | None = None,
+    ) -> list[Command]:
         normalized = normalize(text)
         control = CONTROL.get(normalized)
         if control:
@@ -110,7 +117,8 @@ class Engine:
             self._last_voice_at = now
 
         start = monotonic()
-        commands = parse(text, self.previous_position)
+        active_pointer = pointer or self.pointer_position
+        commands = parse(text, self.previous_position, active_pointer)
         parse_ms = (monotonic() - start) * 1000
         self.parse_latencies.append(parse_ms)
         if len(self.pending) + len(commands) > 32:

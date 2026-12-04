@@ -49,6 +49,11 @@ def test_vision_engine_on_synthetic_frame(tmp_path):
     assert 4 <= state.elixir <= 6
     assert debug_img.shape == frame.shape
 
+    # Vertical slot shift (e.g. affordable vs unaffordable card animation) still matches
+    shifted = np.roll(frame, 4, axis=0)
+    shifted_state = vision.analyze(shifted, match_active=True)
+    assert shifted_state.hand[0].card == "Valkyrie"
+
 def test_elixir_diagnostics_penalize_gaps_and_reset_between_matches(tmp_path):
     calib = load_calibration()
     calib["elixir"] = [0, 0, 1, 0.1]
