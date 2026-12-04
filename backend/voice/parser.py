@@ -225,6 +225,63 @@ def _split_clauses(text: str) -> list[str]:
     return clauses
 
 
+def _resolve_placement(
+    words: list[str],
+    previous_position: Position | None,
+    pointer_position: Position | None,
+) -> tuple[str, float, Position]:
+    """Resolve one parsed clause's words into (card, confidence, Position)."""
+    grid_match = _extract_grid(words)
+    if grid_match is not None:
+        zone, rest = grid_match
+        spoken = " ".join(word for word in rest if word not in FILLER).strip()
+        if not spoken:
+            raise ValueError("Specify a card name before the placement.")
+        card, confidence = match_card(spoken)
+        x, y = grid_to_xy(zone)
+        return card, confidence, Position(zone=zone, x=x, y=y)
+
+    cleaned = " ".join(word for word in words if word not in FILLER)
+    all_zones = sorted(ZONES.keys() | RELATIVE_OFFSETS.keys() | POINTER_ZONES, key=len, reverse=True)
+    zone = next((name for name in all_zones if cleaned.endswith(" " + name)), None)
+    spoken = cleaned[: -(len(zone) + 1)].strip() if zone is not None else ""
+    if zone is None:
+        lead_zone = next((name for name in all_zones if cleaned.startswith(name + " ")), None)
+        if lead_zone is not None:
+            zone = lead_zone
+            spoken = cleaned[len(lead_zone) + 1 :].strip()
+
+    if zone is None:
+        if pointer_position is None or not cleaned:
+            raise ValueError("Specify a supported placement for each card.")
+        try:
+            card, confidence = match_card(cleaned)
+        except ValueError:
+            raise ValueError("Specify a supported placement for each card.")
+        ptr_zone = pointer_position.zone if pointer_position.zone not in ("", "pointer") else "pointer"
+        return card, confidence, Position(zone=ptr_zone, x=pointer_position.x, y=pointer_position.y)
+
+    if not spoken:
+        raise ValueError("Specify a card name before the placement.")
+    card, confidence = match_card(spoken)
+    if zone in POINTER_ZONES:
+        if pointer_position is None:
+            raise ValueError("Move the mouse pointer over the arena before deploying at pointer.")
+        ptr_zone = pointer_position.zone if pointer_position.zone not in ("", "pointer") else "pointer"
+        return card, confidence, Position(zone=ptr_zone, x=pointer_position.x, y=pointer_position.y)
+    if zone in RELATIVE_OFFSETS:
+        if previous_position is None:
+            raise ValueError("Use an absolute placement before a relative placement.")
+        dx, dy = RELATIVE_OFFSETS[zone]
+        return card, confidence, Position(
+            zone=f"relative {zone}",
+            x=max(0.0, min(1.0, previous_position.x + dx)),
+            y=max(0.0, min(1.0, previous_position.y + dy)),
+        )
+    x, y = ZONES[zone]
+    return card, confidence, Position(zone=zone, x=x, y=y)
+
+
 def parse(
     text: str,
     previous_position: Position | None = None,
@@ -236,58 +293,13 @@ def parse(
         words = normalize(clause).split()
         if not words:
             continue
-        grid_match = _extract_grid(words)
-        if grid_match is not None:
-            zone, rest = grid_match
-            spoken = " ".join(word for word in rest if word not in FILLER).strip()
-            if not spoken:
-                raise ValueError("Specify a card name before the placement.")
-            card, confidence = match_card(spoken)
-            x, y = grid_to_xy(zone)
-        else:
-            cleaned = " ".join(word for word in words if word not in FILLER)
-            all_zones = sorted(ZONES.keys() | RELATIVE_OFFSETS.keys() | POINTER_ZONES, key=len, reverse=True)
-            zone = next((name for name in all_zones if cleaned.endswith(" " + name)), None)
-            spoken = cleaned[: -(len(zone) + 1)].strip() if zone is not None else ""
-            if zone is None:
-                lead_zone = next((name for name in all_zones if cleaned.startswith(name + " ")), None)
-                if lead_zone is not None:
-                    zone = lead_zone
-                    spoken = cleaned[len(lead_zone) + 1 :].strip()
-            if zone is None:
-                if pointer_position is not None and cleaned:
-                    try:
-                        card, confidence = match_card(cleaned)
-                    except ValueError:
-                        raise ValueError("Specify a supported placement for each card.")
-                    x, y = pointer_position.x, pointer_position.y
-                    zone = pointer_position.zone if pointer_position.zone not in ("", "pointer") else "pointer"
-                else:
-                    raise ValueError("Specify a supported placement for each card.")
-            else:
-                if not spoken:
-                    raise ValueError("Specify a card name before the placement.")
-                card, confidence = match_card(spoken)
-                if zone in POINTER_ZONES:
-                    if pointer_position is None:
-                        raise ValueError("Move the mouse pointer over the arena before deploying at pointer.")
-                    x, y = pointer_position.x, pointer_position.y
-                    zone = pointer_position.zone if pointer_position.zone not in ("", "pointer") else "pointer"
-                elif zone in RELATIVE_OFFSETS:
-                    if previous_position is None:
-                        raise ValueError("Use an absolute placement before a relative placement.")
-                    dx, dy = RELATIVE_OFFSETS[zone]
-                    x = max(0.0, min(1.0, previous_position.x + dx))
-                    y = max(0.0, min(1.0, previous_position.y + dy))
-                    zone = f"relative {zone}"
-                else:
-                    x, y = ZONES[zone]
-        previous_position = Position(zone=zone, x=x, y=y)
+        card, confidence, position = _resolve_placement(words, previous_position, pointer_position)
+        previous_position = position
         commands.append(
             Command(
                 command_id=str(uuid4()),
                 card=card,
-                position=previous_position,
+                position=position,
                 confidence=confidence,
                 original_text=clause.strip(),
             )

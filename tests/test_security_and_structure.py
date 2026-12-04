@@ -62,8 +62,9 @@ def test_schema_forbids_extra_fields_and_flag_injection():
             assert res.status_code == 422
 
 
-def test_error_responses_do_not_leak_internal_details(monkeypatch):
+def test_error_responses_do_not_leak_internal_details(monkeypatch, tmp_path):
     from backend.controller.adb import AdbController
+    from backend.utils import atomic_write_json
 
     monkeypatch.setattr(
         AdbController,
@@ -74,6 +75,12 @@ def test_error_responses_do_not_leak_internal_details(monkeypatch):
         res = client.post("/api/devices/connect", json={"address": "127.0.0.1:5555"})
         assert res.status_code == 502
         assert "/internal/secret/path" not in res.text
+        host_res = client.get("/api/health", headers={"Host": "evil.example.com"})
+        assert host_res.status_code == 400
+
+    out = tmp_path / "safe.json"
+    atomic_write_json(out, {"ok": True}, indent=2)
+    assert out.is_file()
 
 
 def test_coordinate_and_template_path_safety(tmp_path):
@@ -146,11 +153,23 @@ def test_frontend_wcag_accessibility_contract():
         'aria-label="Elixir bar (0 to 10)"',
         'aria-label="Microphone input level"',
         '<button type="button" class="tower enemy left-t"',
+        'for="device"',
+        'for="teach-name"',
     ):
         assert required in html
 
-    for required_css in (":focus-visible", "@media (prefers-reduced-motion: reduce)", "@media (prefers-contrast: more)", ".skip-link", ".sr-only"):
+    for required_css in (
+        ":focus-visible",
+        "@media (prefers-reduced-motion: reduce)",
+        "@media (prefers-contrast: more)",
+        ".skip-link",
+        ".sr-only",
+        "#0369a1",
+        "#047857",
+    ):
         assert required_css in css
 
-    for required_js in ("ArrowRight", "ArrowLeft", "aria-valuetext", "announce("):
+    for required_js in ("ArrowRight", "ArrowLeft", "aria-valuetext", "announce(", "liveModalTrigger"):
         assert required_js in js
+    assert "confirm(" not in js
+    assert "innerHTML" not in js

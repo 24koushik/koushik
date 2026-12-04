@@ -263,7 +263,9 @@
             <div id="macro-editor" class="macro-editor" hidden>
               <form id="macro-form" class="macro-form">
                 <div class="macro-inputs">
+                  <label class="sr-only" for="macro-name">Macro name</label>
                   <input id="macro-name" placeholder="Macro name (e.g. hog push)" aria-label="Macro name" required>
+                  <label class="sr-only" for="macro-expansion">Macro steps command</label>
                   <input id="macro-expansion" placeholder="Knight left bridge, then Archers behind king tower" aria-label="Macro commands" required>
                 </div>
                 <div class="macro-preview-box">
@@ -314,6 +316,7 @@
             <button type="submit" class="primary-btn">Apply</button>
           </form>
           <div class="actions sim-threat-row">
+            <label class="sr-only" for="sim-enemy-zone">Simulated enemy threat zone</label>
             <select id="sim-enemy-zone" aria-label="Simulated enemy threat cell">
               <option value="">No enemy threats</option>
               <option value="D2">Enemy at D2 (Left Bridge)</option>
@@ -341,12 +344,14 @@
               <span id="phone-badge" class="sub-label mono">No phone connected</span>
             </div>
             <form id="controller" class="actions">
+              <label class="sr-only" for="device">USB or wireless ADB device</label>
               <select id="device" aria-label="Android device" required><option value="">Select USB / ADB device</option></select>
               <button type="submit" class="primary-btn">Connect</button>
               <button type="button" id="disconnect" class="secondary">Disconnect</button>
               <button type="button" id="refresh" class="secondary">Refresh</button>
             </form>
             <form id="adb-connect-form" class="actions adb-connect-row">
+              <label class="sr-only" for="adb-address">Wireless or emulator ADB address</label>
               <input id="adb-address" placeholder="Wireless / Emulator IP:Port (e.g. 192.168.1.40:5555 or 127.0.0.1:5555)" aria-label="Wireless or emulator ADB address">
               <button type="submit" class="secondary">ADB Connect</button>
             </form>
@@ -367,6 +372,7 @@
             <div id="calibration-checklist" class="checklist"></div>
             <div id="calibration-controls" hidden>
               <div class="actions cal-toolbar">
+                <label class="sr-only" for="calibration-region">Calibration region tool</label>
                 <select id="calibration-region" aria-label="Calibration tool">
                   <option value="arena">Drag: Playable arena</option>
                   <option value="card-row">Drag: Card row (auto-split 4 slots)</option>
@@ -397,10 +403,12 @@
             </div>
             <p class="muted step-help">Freeze a battle frame in Step 2, pick the slot and card name, and teach templates from your deck.</p>
             <form id="teach-card" class="actions">
+              <label class="sr-only" for="teach-slot">Hand slot number</label>
               <select id="teach-slot" aria-label="Card slot">
                 <option value="1">Slot 1</option><option value="2">Slot 2</option>
                 <option value="3">Slot 3</option><option value="4">Slot 4</option>
               </select>
+              <label class="sr-only" for="teach-name">Card name to teach</label>
               <select id="teach-name" aria-label="Card to teach" required></select>
               <button type="submit" id="teach-submit-btn" class="primary-btn" disabled>Teach card</button>
             </form>

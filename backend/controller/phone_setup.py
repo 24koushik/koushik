@@ -2,6 +2,8 @@
 import json
 from pathlib import Path
 
+from backend.utils import atomic_write_json
+
 
 class PhoneSetup:
     def __init__(self, path: Path):
@@ -9,7 +11,12 @@ class PhoneSetup:
         self.frozen = None
         self.frozen_png = None
         self.revision = 0
-        self.reference = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+        self.reference = None
+        if path.is_file() and not path.is_symlink():
+            try:
+                self.reference = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                self.reference = None
 
     def clear_frame(self):
         self.frozen = self.frozen_png = None
@@ -70,10 +77,7 @@ class PhoneSetup:
         if sample.std() < 12:
             raise ValueError("Select a battle-only HUD detail with more contrast.")
         data = {"bounds": bounds, "shape": list(self.frozen.shape[:2]), "sample": sample.tolist()}
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        temp = self.path.with_suffix(".tmp")
-        temp.write_text(json.dumps(data), encoding="utf-8")
-        temp.replace(self.path)
+        atomic_write_json(self.path, data)
         self.reference = data
 
     def match_visible(self, frame) -> bool:

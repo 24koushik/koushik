@@ -156,6 +156,35 @@ def _update_capture_telemetry(
     return last_tick, fps
 
 
+async def _run_vision_analysis(app: FastAPI, engine: Engine, setup, vision_lock: asyncio.Lock, video_frame, png, analyze_now: bool, static_frame: bool, controller: RealGameController):
+    """Run CPU-bound vision frame decoding/matching off the event loop and update preview streams."""
+    if app.state.vision is None:
+        state = controller.state().model_copy(update={"connected": True, "match_active": False})
+        return state, None, None, None, None
+
+    battle_bounds = setup.reference["bounds"] if (setup and setup.reference) else None
+    async with vision_lock:
+        task = asyncio.create_task(asyncio.to_thread(
+            process_phone_frame, app.state.vision, setup,
+            video_frame, png, analyze_now, static_frame, battle_bounds,
+        ))
+        try:
+            jpeg, debug_jpeg, state, raw_bgr, debug_bgr, vision_ms, slot_images = await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await asyncio.gather(task, return_exceptions=True)
+            raise
+    async with engine.preview_condition:
+        if jpeg is not None:
+            engine.latest_preview_jpeg = jpeg
+            engine.preview_version += 1
+        if debug_jpeg is not None:
+            engine.latest_debug_jpeg = debug_jpeg
+            engine.debug_version += 1
+        if jpeg is not None or debug_jpeg is not None:
+            engine.preview_condition.notify_all()
+    return state, raw_bgr, debug_bgr, vision_ms, slot_images
+
+
 async def vision_loop(app: FastAPI, controller: RealGameController | None = None):
     """Stream phone video or snapshots, run computer vision, and publish arena state."""
     engine: Engine = app.state.engine
@@ -182,31 +211,9 @@ async def vision_loop(app: FastAPI, controller: RealGameController | None = None
                 analyze_now = source != engine.capture_source or time.monotonic() - last_analysis >= analysis_interval
                 captured_at = time.time()
 
-                if app.state.vision is not None:
-                    battle_bounds = setup.reference["bounds"] if (setup and setup.reference) else None
-                    async with vision_lock:
-                        task = asyncio.create_task(asyncio.to_thread(
-                            process_phone_frame, app.state.vision, setup,
-                            video_frame, png, analyze_now, static_frame, battle_bounds,
-                        ))
-                        try:
-                            jpeg, debug_jpeg, state, raw_bgr, debug_bgr, vision_ms, slot_images = await asyncio.shield(task)
-                        except asyncio.CancelledError:
-                            await asyncio.gather(task, return_exceptions=True)
-                            raise
-                    async with engine.preview_condition:
-                        if jpeg is not None:
-                            engine.latest_preview_jpeg = jpeg
-                            engine.preview_version += 1
-                        if debug_jpeg is not None:
-                            engine.latest_debug_jpeg = debug_jpeg
-                            engine.debug_version += 1
-                        if jpeg is not None or debug_jpeg is not None:
-                            engine.preview_condition.notify_all()
-                else:
-                    raw_bgr = debug_bgr = vision_ms = slot_images = None
-                    state = controller.state().model_copy(update={"connected": True, "match_active": False})
-
+                state, raw_bgr, debug_bgr, vision_ms, slot_images = await _run_vision_analysis(
+                    app, engine, setup, vision_lock, video_frame, png, analyze_now, static_frame, controller,
+                )
                 _store_frame_buffers(engine, png, raw_bgr, debug_bgr)
                 if state is not None:
                     native = _publish_vision_state(
@@ -226,8 +233,8 @@ async def vision_loop(app: FastAPI, controller: RealGameController | None = None
                                 connected=bool(state and state.connected))
             except asyncio.CancelledError:
                 raise
-            except Exception as exc:
-                err_msg = str(exc)
+            except (RuntimeError, OSError, TimeoutError, ValueError, struct.error, AttributeError) as exc:
+                err_msg = str(exc) or "Phone capture interrupted."
                 engine.controller_error = err_msg
                 engine.capture_source = None
                 engine.capture_fps = None

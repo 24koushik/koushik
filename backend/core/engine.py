@@ -250,54 +250,56 @@ class Engine:
         })
         self.emit("result", result=result.model_dump())
 
+    async def _await_valid_slot(self, command: Command) -> int | None:
+        """Wait for sufficient elixir within the queue timeout and validate placement."""
+        deadline = monotonic() + self.wait_timeout_s
+        while not self.stopped:
+            try:
+                slot = validate(command, self.game.state())
+                self.wait_deadline = None
+                return slot
+            except InsufficientElixirError:
+                if not self.wait_for_elixir or monotonic() >= deadline:
+                    self.wait_deadline = None
+                    raise
+                self.wait_deadline = deadline
+                await asyncio.sleep(0.25)
+        return None
+
+    async def _execute_command(self, command: Command, start: float) -> None:
+        """Validate, execute, and record one queued deployment command."""
+        try:
+            slot = await self._await_valid_slot(command)
+            if self.stopped or slot is None:
+                self.record(command, start, "cancelled", "Emergency stop.")
+                return
+            execution = monotonic()
+            status, message = await self.game.deploy(slot, command.position)
+            if status in {"simulated", "success"}:
+                self.announce(f"{command.card} deployed")
+            elif status == "input_sent":
+                self.announce(f"{command.card} input sent")
+            self.record(command, start, status, message, slot, (monotonic() - execution) * 1000)
+            if status == "unconfirmed":
+                self.clear()
+        except InsufficientElixirError as error:
+            self.record(command, start, "rejected", str(error))
+            self.announce("Not enough elixir")
+        except ValueError as error:
+            self.record(command, start, "rejected", str(error))
+        except (OSError, RuntimeError, TimeoutError) as error:
+            self.record(command, start, "failed", str(error))
+            self.clear()
+        except asyncio.CancelledError:
+            self.record(command, start, "cancelled", "Emergency stop.")
+            raise
+
     async def run(self) -> None:
         while self.pending and not self.stopped:
             command, start = self.pending.popleft()
             self.current = command
             try:
-                slot = None
-                deadline = monotonic() + self.wait_timeout_s
-                while not self.stopped:
-                    try:
-                        slot = validate(command, self.game.state())
-                        self.wait_deadline = None
-                        break
-                    except InsufficientElixirError:
-                        if not self.wait_for_elixir or monotonic() >= deadline:
-                            self.wait_deadline = None
-                            raise
-                        self.wait_deadline = deadline
-                        await asyncio.sleep(0.25)
-                if self.stopped or slot is None:
-                    self.record(command, start, "cancelled", "Emergency stop.")
-                    continue
-                execution = monotonic()
-                status, message = await self.game.deploy(slot, command.position)
-                if status in {"simulated", "success"}:
-                    self.announce(f"{command.card} deployed")
-                elif status == "input_sent":
-                    self.announce(f"{command.card} input sent")
-                self.record(
-                    command,
-                    start,
-                    status,
-                    message,
-                    slot,
-                    (monotonic() - execution) * 1000,
-                )
-                if status == "unconfirmed":
-                    self.clear()
-            except InsufficientElixirError as error:
-                self.record(command, start, "rejected", str(error))
-                self.announce("Not enough elixir")
-            except ValueError as error:
-                self.record(command, start, "rejected", str(error))
-            except (OSError, RuntimeError, TimeoutError) as error:
-                self.record(command, start, "failed", str(error))
-                self.clear()
-            except asyncio.CancelledError:
-                self.record(command, start, "cancelled", "Emergency stop.")
-                raise
+                await self._execute_command(command, start)
             finally:
                 self.wait_deadline = None
                 self.current = None

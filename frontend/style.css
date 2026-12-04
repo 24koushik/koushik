@@ -201,14 +201,14 @@ h3 { margin: 0; font-size: 12.5px; font-weight: 600; color: #cbd5e1; }
 .stop-btn:hover:not(:disabled) { background: #b91c1c; border-color: #fecaca; }
 
 .resume-btn {
-  background: #059669;
+  background: #047857;
   border: 1px solid rgba(167, 243, 208, 0.65);
   color: #ffffff;
   padding: 6px 13px;
   border-radius: var(--radius-ctrl);
   font-weight: 700;
 }
-.resume-btn:hover:not(:disabled) { background: #10b981; }
+.resume-btn:hover:not(:disabled) { background: #059669; }
 
 .kbd-inline {
   font-size: 10px;
@@ -266,11 +266,11 @@ button:hover:not(:disabled) { background: #1e2d47; border-color: var(--border-st
 button:disabled { opacity: 0.42; cursor: not-allowed; }
 
 button.primary-btn {
-  background: #0284c7;
-  border-color: rgba(56, 189, 248, 0.55);
+  background: #0369a1;
+  border-color: rgba(56, 189, 248, 0.62);
   color: #ffffff;
 }
-button.primary-btn:hover:not(:disabled) { background: #0ea5e9; }
+button.primary-btn:hover:not(:disabled) { background: #0284c7; }
 
 button.secondary { background: var(--surface-raised); }
 button.secondary:hover:not(:disabled) { background: #1d2536; }

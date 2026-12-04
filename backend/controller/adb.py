@@ -7,6 +7,7 @@ from pathlib import Path
 from time import monotonic, time
 
 from backend.models import CalibrationConfig, GameState, HandCard, Position
+from backend.utils import atomic_write_json
 
 DATA_DIR = Path(__file__).resolve().parents[2] / "data"
 CALIBRATION_PATH = DATA_DIR / "calibration.json"
@@ -52,15 +53,11 @@ def reset_calibration() -> dict:
 
 
 def save_calibration(config: CalibrationConfig) -> dict:
-    if LOCAL_CALIBRATION_PATH.is_symlink():
-        raise ValueError("Refusing to write calibration through a symbolic link.")
     data = config.model_dump()
     for bounds in [data["arena"], *data["slots"], data["elixir"]]:
         if len(bounds) != 4 or not (0 <= bounds[0] < bounds[2] <= 1 and 0 <= bounds[1] < bounds[3] <= 1):
             raise ValueError("Every calibration region must be a non-empty rectangle inside the phone frame.")
-    temp = LOCAL_CALIBRATION_PATH.with_suffix(".tmp")
-    temp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    temp.replace(LOCAL_CALIBRATION_PATH)
+    atomic_write_json(LOCAL_CALIBRATION_PATH, data, indent=2)
     return data
 
 

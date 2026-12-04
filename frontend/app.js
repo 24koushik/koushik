@@ -713,7 +713,10 @@ function liveBlockers(data) {
   return blockers;
 }
 
-function openLiveConfirmModal() {
+let liveModalTrigger = null;
+
+function openLiveConfirmModal(triggerEl = document.activeElement) {
+  liveModalTrigger = triggerEl || document.activeElement;
   const data = latestData || {};
   const list = byId("live-preflight-list");
   const serial = data.device_serial || byId("device").value;
@@ -736,6 +739,13 @@ function openLiveConfirmModal() {
   byId("live-dialog-error").textContent = blockers.length ? `Cannot arm Live: ${blockers.join(" · ")}.` : "";
   if (typeof liveDialog.showModal === "function") liveDialog.showModal();
 }
+
+liveDialog.addEventListener("close", () => {
+  if (liveModalTrigger && typeof liveModalTrigger.focus === "function") {
+    liveModalTrigger.focus();
+  }
+  liveModalTrigger = null;
+});
 
 byId("live-cancel").onclick = () => liveDialog.close();
 byId("live-confirm").onclick = async () => {
@@ -1025,13 +1035,32 @@ byId("freeze-frame").onclick = handle(async () => {
 
 byId("close-frame").onclick = () => clearCalibrationFrame();
 
+let resetConfirmPending = false;
+let resetConfirmTimer = null;
+
 byId("reset-calibration").onclick = handle(async () => {
-  if (!confirm("Reset arena, card slots, and elixir regions to defaults?")) return;
+  const btn = byId("reset-calibration");
+  if (!resetConfirmPending) {
+    resetConfirmPending = true;
+    btn.textContent = "Confirm Reset?";
+    byId("calibration-status").textContent = "Click 'Confirm Reset?' within 4 seconds to restore default calibration.";
+    announce("Click Confirm Reset again to restore default calibration.");
+    clearTimeout(resetConfirmTimer);
+    resetConfirmTimer = setTimeout(() => {
+      resetConfirmPending = false;
+      btn.textContent = "Reset defaults";
+    }, 4000);
+    return;
+  }
+  resetConfirmPending = false;
+  clearTimeout(resetConfirmTimer);
+  btn.textContent = "Reset defaults";
   const saved = await post("calibration/reset");
   if (latestData) latestData.calibration = saved;
   drawCalibrationOverlays();
   loadCalibration().catch(() => {});
   byId("calibration-status").textContent = "Calibration reset to defaults.";
+  announce("Calibration reset to defaults.");
 }, "calibration-status");
 
 const frozenImage = byId("frozen-frame");
@@ -1418,14 +1447,9 @@ function renderTerritoryState(data) {
   if (document.activeElement !== byId("sim-right-down")) byId("sim-right-down").checked = rightDown;
 }
 
-/* ---------------- MAIN RENDER LOOP ---------------- */
-function render(data) {
-  latestData = data;
-  const {state, history, metrics} = data;
-  const phoneMode = data.mode !== "Simulation";
-  const showPhone = phoneMode && !viewSchematic;
-
-  // TOP BAR
+/* ---------------- MAIN RENDER LOOP (MODULAR SECTION RENDERERS) ---------------- */
+function renderTopBar(data, phoneMode) {
+  const {state} = data;
   byId("topbar").classList.toggle("stopped", data.stopped);
   byId("stop-banner-label").hidden = !data.stopped;
   byId("resume").hidden = !data.stopped;
@@ -1470,8 +1494,10 @@ function render(data) {
 
   const phoneDot = byId("tab-phone-dot");
   phoneDot.className = "tab-dot" + (phoneMode && state.connected ? (data.mode === "Live" ? " live" : " on") : "");
+}
 
-  // BATTLEFIELD TOOLBAR & FEED STATES
+function renderArenaAndHand(data, phoneMode, showPhone) {
+  const {state} = data;
   byId("feed-heading").textContent = showPhone ? "Phone Mirror" : "Simulated Arena";
   byId("mode").textContent = data.mode;
   byId("feed-source-switch").hidden = !phoneMode;
@@ -1492,7 +1518,6 @@ function render(data) {
     pill.className = "stream-pill mono" + (state.match_active ? " battle" : !data.frame_available ? " warn" : "");
   }
 
-  // OUT OF BATTLE NON-BLOCKING STRIP
   const strip = byId("battle-strip");
   if (phoneMode && state.connected && data.frame_available && !state.match_active) {
     strip.hidden = false;
@@ -1504,7 +1529,6 @@ function render(data) {
     strip.hidden = true;
   }
 
-  // DISTINCT UNAVAILABLE / CONNECTING / DISCONNECTED STATE CARD
   const stateCard = byId("feed-state-card");
   const showUnavailableCard = showPhone && !data.frame_available;
   stateCard.hidden = !showUnavailableCard;
@@ -1524,7 +1548,6 @@ function render(data) {
     }
   }
 
-  // HAND CARDS & TERRITORY & AI TACTICS
   byId("hand").replaceChildren(...state.hand.map(card =>
     buildCardSlot(card, state.elixir, Boolean(card.card && selectedCard === card.card))
   ));
@@ -1533,9 +1556,7 @@ function render(data) {
   const threats = state.enemy_threats || [];
   const threatPill = byId("ai-threat-pill");
   threatPill.classList.toggle("active", threats.length > 0);
-  threatPill.textContent = threats.length
-    ? `Enemy: ${threats.map(t => t.zone).join(", ")}`
-    : "No threats";
+  threatPill.textContent = threats.length ? `Enemy: ${threats.map(t => t.zone).join(", ")}` : "No threats";
 
   const rec = data.ai_suggestion;
   byId("ai-suggest-text").textContent = rec
@@ -1549,7 +1570,6 @@ function render(data) {
   autoBtn.setAttribute("aria-pressed", String(autoOn));
   autoBtn.textContent = autoOn ? "Auto: On" : "Auto: Off";
 
-  // ELIXIR BAR (DISTINGUISHES UNAVAILABLE "— / 10" FROM CONFIRMED ZERO "0.0 / 10")
   const elixirAvailable = state.connected && (state.simulated || state.match_active || state.elixir_confidence >= 0.5);
   byId("amount").textContent = elixirAvailable ? `${state.elixir.toFixed(1)} / 10` : "— / 10";
   byId("elixir").value = elixirAvailable ? state.elixir : 0;
@@ -1565,7 +1585,6 @@ function render(data) {
     ? Math.min(100, Math.max(0, state.elixir * 10)).toFixed(1) + "%"
     : "0%";
 
-  // VIDEO / SNAPSHOT FEED
   const camera = byId("capture");
   camera.hidden = !showPhone || !data.frame_available;
   if (camera.hidden) {
@@ -1579,8 +1598,10 @@ function render(data) {
       camera.src = data.preview_video ? `/api/preview?debug=${debug}` : `/api/frame?debug=${debug}&v=${frameKey}`;
     }
   }
+}
 
-  // VOICE CONTROLS
+function renderVoiceAndPhone(data, phoneMode) {
+  const {state} = data;
   const listenBtn = byId("listen-toggle");
   listenBtn.textContent = data.listening ? "Continuous: On" : "Continuous: Off";
   listenBtn.classList.toggle("listening", data.listening);
@@ -1594,7 +1615,6 @@ function render(data) {
     byId("tts-toggle").checked = Boolean(data.tts_enabled);
   }
 
-  // PHONE SETUP PANEL
   selectedPhone = data.device_serial;
   const deviceLabel = data.device_model || [...byId("device").options].find(o => o.value === selectedPhone)?.text;
   byId("phone-badge").textContent = phoneMode
@@ -1619,18 +1639,17 @@ function render(data) {
   byId("simulation-section").hidden = phoneMode;
   byId("freeze-frame").disabled = data.mode !== "Dry Run" || !data.frame_available || !data.vision_available;
   byId("reset-calibration").disabled = data.mode === "Live";
-
   renderMarkers(data);
   renderSetupWizard(data);
+}
 
-  // ACTIVE QUEUE & HISTORY
+function renderQueueAndHistory(data) {
+  const {state, history} = data;
   const pending = data.pending || [];
   const hasActiveQueue = Boolean(data.current || pending.length);
   byId("pending").textContent = data.stopped && !hasActiveQueue
     ? "Stopped (pending actions cancelled)"
-    : !hasActiveQueue
-      ? "empty"
-      : `${(data.current ? 1 : 0) + pending.length} active`;
+    : !hasActiveQueue ? "empty" : `${(data.current ? 1 : 0) + pending.length} active`;
 
   const queueList = byId("active-queue-list");
   queueList.hidden = !hasActiveQueue;
@@ -1674,8 +1693,10 @@ function render(data) {
       hideDeployPointer();
     }
   }
+}
 
-  // TELEMETRY METRICS (WITH EXPLICIT UNAVAILABLE STATE)
+function renderMetricsAndEvents(data) {
+  const {metrics} = data;
   const rate = metrics.success_rate == null ? "—" : Math.round(metrics.success_rate * 100) + "%";
   byId("metrics-hero").replaceChildren(
     buildMetricBox("E2E p50", ms(metrics.p50_ms), metrics.samples ? `${metrics.samples} completed` : "Unavailable · no samples", true),
@@ -1691,7 +1712,6 @@ function render(data) {
     buildMetricBox("Capture Latency", ms(data.capture_ms), data.capture_ms == null ? "Unavailable" : "Decode delta"),
   );
 
-  // STREAMING EVENTS
   let eventsAdded = false;
   for (const event of data.events) {
     if (event.sequence <= latestEvent) continue;
@@ -1713,8 +1733,7 @@ function render(data) {
       } else {
         confPill.hidden = true;
       }
-      if (!event.final) setLifecycle("heard", "Listening…", "");
-      else setLifecycle("heard", "Heard · Parsing", "");
+      setLifecycle("heard", event.final ? "Heard · Parsing" : "Listening…", "");
     }
     if (event.type === "voice_error") {
       byId("error").textContent = formatError(event.message);
@@ -1723,6 +1742,17 @@ function render(data) {
     latestEvent = event.sequence;
   }
   if (eventsAdded) renderEventLog();
+}
+
+function render(data) {
+  latestData = data;
+  const phoneMode = data.mode !== "Simulation";
+  const showPhone = phoneMode && !viewSchematic;
+  renderTopBar(data, phoneMode);
+  renderArenaAndHand(data, phoneMode, showPhone);
+  renderVoiceAndPhone(data, phoneMode);
+  renderQueueAndHistory(data);
+  renderMetricsAndEvents(data);
 }
 
 /* ---------------- KEYBOARD SHORTCUTS ---------------- */
