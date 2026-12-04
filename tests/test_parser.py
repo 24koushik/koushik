@@ -60,3 +60,25 @@ def test_control_phrases():
     assert CONTROL[normalize("Stop listening.")] == "stop"
     assert CONTROL[normalize("Clear the queue.")] == "clear"
     assert CONTROL[normalize("Emergency stop!")] == "emergency"
+
+
+def test_grid_coordinates_and_spoken_numbers():
+    c1 = parse("Valkyrie E3")[0]
+    assert (c1.card, c1.position.zone) == ("Valkyrie", "E3")
+    assert 0.35 < c1.position.x < 0.50
+    assert 0.50 < c1.position.y < 0.65
+
+    # Row 'A' must not be stripped as filler article 'a'
+    c2 = parse("Fireball A 3")[0]
+    assert (c2.card, c2.position.zone) == ("Fireball", "A3")
+    assert c2.position.y < 0.15
+
+    # Spoken number words from Vosk
+    c3 = parse("Knight e five")[0]
+    assert (c3.card, c3.position.zone) == ("Knight", "E5")
+
+    # Chained grid commands
+    chained = parse("Valkyrie E3, Fireball B5")
+    assert len(chained) == 2
+    assert (chained[0].card, chained[0].position.zone) == ("Valkyrie", "E3")
+    assert (chained[1].card, chained[1].position.zone) == ("Fireball", "B5")

@@ -2,6 +2,37 @@ const byId = id => document.getElementById(id);
 const ms = value => value == null ? "—" : value.toFixed(1) + " ms";
 let latestEvent = 0;
 
+function buildArenaGrid() {
+  const grid = byId("arena-grid");
+  const rows = "ABCDEFGH";
+  const cells = [];
+  for (let r = 0; r < rows.length; r++) {
+    for (let c = 1; c <= 6; c++) {
+      const label = rows[r] + c;
+      const cell = document.createElement("button");
+      cell.type = "button";
+      cell.className = "grid-cell" + (r === 3 ? " river-top" : "") + (r === 4 ? " river-bot" : "");
+      cell.textContent = label;
+      cell.title = `Grid ${label}`;
+      cell.onclick = () => {
+        const input = byId("text");
+        const cur = input.value.trim();
+        input.value = cur ? `${cur.replace(/\s+[A-Ha-h][1-6]$/, "")} ${label}` : `Valkyrie ${label}`;
+        input.focus();
+      };
+      cells.push(cell);
+    }
+  }
+  grid.replaceChildren(...cells);
+}
+buildArenaGrid();
+
+byId("toggle-grid").onclick = () => {
+  const grid = byId("arena-grid");
+  grid.hidden = !grid.hidden;
+  byId("toggle-grid").textContent = grid.hidden ? "Grid: Off" : "Grid: On";
+};
+
 async function post(path, body) {
   const response = await fetch("/api/" + path, {
     method: "POST",

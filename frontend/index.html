@@ -23,7 +23,10 @@
     <section class="arena-panel">
       <div class="section-title">
         <h2>Live Arena <span id="mode" class="sub-label">Simulation</span></h2>
-        <span id="state-updated" class="muted"></span>
+        <div class="actions">
+          <button type="button" id="toggle-grid" class="preset">Grid: On</button>
+          <span id="state-updated" class="muted"></span>
+        </div>
       </div>
       <div id="arena" aria-label="Arena with deployment markers">
         <div class="tower enemy left-t" title="Enemy Left Princess Tower"></div>
@@ -33,6 +36,7 @@
         <div class="tower own right-t" title="Own Right Princess Tower"></div>
         <div class="tower own king-t" title="Own King Tower"></div>
         <img id="capture" alt="Latest emulator screenshot" hidden>
+        <div id="arena-grid"></div>
         <div id="markers"></div>
       </div>
       <div id="hand"></div>
@@ -48,14 +52,14 @@
         <form id="command">
           <label for="text">Type a natural-language command or macro</label>
           <div class="actions">
-            <input id="text" maxlength="500" placeholder="Valkyrie middle, then Fireball right bridge" required>
+            <input id="text" maxlength="500" placeholder="Valkyrie E3, then Fireball B5" required>
             <button type="submit">Send</button>
           </div>
         </form>
         <div class="presets">
-          <button type="button" class="preset" data-cmd="Drop Valkyrie in the middle">Valkyrie middle</button>
-          <button type="button" class="preset" data-cmd="Fireball the right tower">Fireball right tower</button>
-          <button type="button" class="preset" data-cmd="Valkyrie middle, then Fireball right bridge">Chain x2</button>
+          <button type="button" class="preset" data-cmd="Valkyrie E3">Valkyrie E3</button>
+          <button type="button" class="preset" data-cmd="Fireball B5">Fireball B5</button>
+          <button type="button" class="preset" data-cmd="Valkyrie E3, then Fireball B5">Chain x2</button>
           <button type="button" class="preset" data-cmd="tank push">Macro: Tank Push</button>
           <button type="button" class="preset" data-cmd="Cancel the next command">Cancel next</button>
         </div>

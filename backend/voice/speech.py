@@ -151,6 +151,11 @@ def build_domain_grammar() -> str:
         if norm:
             phrases.add(norm)
     phrases.update(FILLER)
+    for row in "abcdefgh":
+        phrases.add(row)
+        for num_word in ("one", "two", "three", "four", "five", "six"):
+            phrases.add(num_word)
+            phrases.add(f"{row} {num_word}")
     return json.dumps(sorted(phrases))
 
 
