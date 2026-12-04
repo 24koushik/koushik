@@ -114,7 +114,11 @@ class MicrophoneSpeech:
         self.thread.start()
 
     def _sample_rate(self, sd, device) -> int:
-        return int(sd.query_devices(device, "input")["default_samplerate"])
+        try:
+            sd.check_input_settings(device=device, samplerate=16000, channels=1, dtype="int16")
+            return 16000
+        except Exception:
+            return int(sd.query_devices(device, "input")["default_samplerate"])
 
     def stop(self) -> None:
         with self._gate:
@@ -126,9 +130,11 @@ class MicrophoneSpeech:
 def build_domain_grammar() -> str:
     """Build a JSON grammar string constraining Vosk to Clash Royale phrases & [unk]."""
     from backend.voice.macros import load_macros
-    from backend.voice.parser import CARDS, CONTROL, FILLER, RELATIVE_OFFSETS, ZONES, normalize
+    from backend.voice.parser import CARDS, CONTROL, RELATIVE_OFFSETS, ZONES, normalize
 
-    phrases: set[str] = {"then", "and", "my", "our", "enemy", "own", "[unk]"}
+    phrases: set[str] = {
+        "drop", "deploy", "place", "put", "play", "then", "and", "[unk]",
+    }
     for name, details in CARDS.items():
         for alias in [name, *details.get("aliases", [])]:
             norm = normalize(alias)
@@ -150,11 +156,8 @@ def build_domain_grammar() -> str:
         norm = normalize(macro)
         if norm:
             phrases.add(norm)
-    phrases.update(FILLER)
     for row in "abcdefgh":
-        phrases.add(row)
         for num_word in ("one", "two", "three", "four", "five", "six"):
-            phrases.add(num_word)
             phrases.add(f"{row} {num_word}")
     return json.dumps(sorted(phrases))
 
