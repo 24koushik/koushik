@@ -225,8 +225,7 @@ def build_domain_grammar() -> str:
         norm = normalize(macro)
         if norm:
             phrases.add(norm)
-    row_tokens = ("a", "b", "c", "d", "e", "f", "g", "h", "alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel")
-    for row in row_tokens:
+    for row in ("a", "b", "c", "d", "e", "f", "g", "h"):
         for num_word in ("one", "two", "three", "four", "five", "six"):
             phrases.add(f"{row} {num_word}")
     return json.dumps(sorted(phrases))
