@@ -59,12 +59,33 @@ def save_calibration(config: CalibrationConfig) -> dict:
     return data
 
 
+def find_adb(explicit: str | None = None) -> str | None:
+    """Locate adb.exe via explicit path, ADB env, PATH, or standard Android SDK locations."""
+    if explicit:
+        return explicit
+    if os.getenv("ADB"):
+        return os.getenv("ADB")
+    on_path = shutil.which("adb")
+    if on_path:
+        return on_path
+    candidates = [
+        Path(os.getenv("LOCALAPPDATA", "")) / "Android" / "Sdk" / "platform-tools" / "adb.exe",
+        Path("C:/platform-tools/adb.exe"),
+        Path("C:/Android/platform-tools/adb.exe"),
+        DATA_DIR.parent / "tools" / "platform-tools" / "adb.exe",
+    ]
+    for path in candidates:
+        if path.is_file():
+            return str(path)
+    return None
+
+
 class AdbController:
     """Async ADB wrapper for device discovery, screen capture, and input injection."""
 
     def __init__(self, serial: str | None = None, executable: str | None = None):
         self.serial = serial
-        self.executable = executable or os.getenv("ADB") or shutil.which("adb")
+        self.executable = find_adb(executable)
 
     def is_installed(self) -> bool:
         return bool(self.executable)
