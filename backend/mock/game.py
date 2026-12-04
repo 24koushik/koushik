@@ -2,7 +2,7 @@ import asyncio
 from collections import deque
 from time import monotonic, time
 
-from backend.models import GameState, HandCard, Position
+from backend.models import EnemyThreat, GameState, HandCard, Position
 from backend.voice.parser import CARDS
 
 
@@ -21,6 +21,9 @@ class MockGame:
         self.last_update = monotonic()
         self.active = True
         self.connected = True
+        self.enemy_left_destroyed = False
+        self.enemy_right_destroyed = False
+        self.enemy_threats: list[EnemyThreat] = []
 
     def state(self) -> GameState:
         now = monotonic()
@@ -36,6 +39,9 @@ class MockGame:
             elixir_confidence=1.0,
             screen_width=500,
             screen_height=660,
+            enemy_left_destroyed=self.enemy_left_destroyed,
+            enemy_right_destroyed=self.enemy_right_destroyed,
+            enemy_threats=list(self.enemy_threats),
             hand=[
                 HandCard(
                     slot=index,

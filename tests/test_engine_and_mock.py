@@ -50,6 +50,56 @@ def test_validation_rules():
         validate(make_cmd("Valkyrie"), stale)
 
 
+def test_dynamic_pocket_and_special_card_rules():
+    deck = ["Valkyrie", "Miner", "The Log", "Barbarian Barrel", "Giant", "Arrows", "Archers", "Zap"]
+    game = MockGame(deck=deck, elixir=10)
+    intact = game.state()
+
+    # Miner tunnels anywhere, even behind intact enemy towers
+    assert validate(make_cmd("Miner", "A5", 0.75, 0.06), intact) == 2
+
+    # Rolling ground spells obey territory rules (cannot deploy deep behind intact enemy towers)
+    with pytest.raises(ValueError, match="your side"):
+        validate(make_cmd("The Log", "B2", 0.25, 0.19), intact)
+    with pytest.raises(ValueError, match="your side"):
+        validate(make_cmd("Barbarian Barrel", "D2", 0.25, 0.43), intact)
+
+    # Left troop pocket (C1-D3) rejected while left tower intact, unlocked once destroyed
+    with pytest.raises(ValueError, match="left tower"):
+        validate(make_cmd("Valkyrie", "D2", 0.25, 0.43), intact)
+
+    game.enemy_left_destroyed = True
+    left_down = game.state()
+    assert validate(make_cmd("Valkyrie", "D2", 0.25, 0.43), left_down) == 1
+    assert validate(make_cmd("The Log", "C2", 0.25, 0.31), left_down) == 3
+
+    # Right pocket stays locked until right tower falls; deep back (y < 0.25) stays locked
+    with pytest.raises(ValueError, match="right tower"):
+        validate(make_cmd("Valkyrie", "D5", 0.75, 0.43), left_down)
+    with pytest.raises(ValueError, match="unlocked enemy pocket"):
+        validate(make_cmd("Valkyrie", "A2", 0.25, 0.06), left_down)
+
+    game.enemy_right_destroyed = True
+    both_down = game.state()
+    assert validate(make_cmd("Valkyrie", "D5", 0.75, 0.43), both_down) == 1
+
+
+def test_ai_tactical_counter_and_voice_trigger():
+    from backend.models import EnemyThreat
+
+    async def scenario():
+        game = MockGame(elixir=8, delay=0.01, regen_seconds=100.0)
+        game.enemy_threats = [EnemyThreat(zone="F2", x=0.25, y=0.69, lane="left", severity="high")]
+        engine = Engine(game, wait_for_elixir=False)
+        cmds = engine.submit("defend", from_voice=True)
+        assert len(cmds) == 1
+        assert cmds[0].card in {"Valkyrie", "Knight", "Mini P.E.K.K.A", "Fireball"}
+        await engine.worker
+        assert engine.history[0]["status"] == "simulated"
+
+    asyncio.run(scenario())
+
+
 def test_mock_sequential_execution_and_rotation():
     async def scenario():
         game = MockGame(elixir=9, delay=0.02, regen_seconds=100.0)

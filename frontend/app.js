@@ -26,6 +26,7 @@ let storedEvents = [];
 let lastAnimatedCmdId = null;
 let spacePttActive = false;
 let savedMacros = {};
+let cardsCatalog = {};
 const markerExpiry = new Map();
 let markerBootstrapped = false;
 let markerCleanupTimer = null;
@@ -83,6 +84,26 @@ function modeShortTag(mode) {
   if (mode === "Live") return "LIVE";
   if (mode === "Dry Run") return "DRY";
   return "SIM";
+}
+
+function cardPlacementMode(cardName, data = latestData) {
+  const rules = data?.territory_rules;
+  const anywhereTroops = rules?.anywhere_troops || ["Miner"];
+  const territorySpells = rules?.territory_spells || ["The Log", "Barbarian Barrel"];
+  if (anywhereTroops.includes(cardName)) return "anywhere";
+  const details = cardsCatalog[cardName];
+  if (details?.type === "spell" && !territorySpells.includes(cardName)) return "anywhere";
+  return "territory";
+}
+
+function cellAccessState(x, y, cardName, data = latestData) {
+  if (cardPlacementMode(cardName, data) === "anywhere") return "allowed";
+  if (y >= 0.5) return "allowed";
+  const minY = data?.territory_rules?.pocket_min_y ?? 0.25;
+  if (y < minY) return "locked";
+  const st = data?.state;
+  const open = x < 0.5 ? Boolean(st?.enemy_left_destroyed) : Boolean(st?.enemy_right_destroyed);
+  return open ? "pocket" : "locked";
 }
 
 /* ---------------- REUSABLE UI COMPONENTS ---------------- */
@@ -305,6 +326,9 @@ function buildArenaGrid() {
       const cell = document.createElement("button");
       cell.type = "button";
       cell.className = "grid-cell" + (r === 3 ? " river-top" : "") + (r === 4 ? " river-bot" : "");
+      cell.dataset.label = label;
+      cell.dataset.gx = String(gx);
+      cell.dataset.gy = String(gy);
       cell.setAttribute("aria-label", `Grid cell ${label}`);
       cell.title = `Click: Deploy at ${label} · Shift+Click: Draft command`;
       cell.append(item("span", label, "cell-label"));
@@ -312,7 +336,16 @@ function buildArenaGrid() {
       cell.onpointerenter = () => {
         const hud = byId("hover-target-hud");
         if (hud && !(mouseMode === "touch" && latestData?.mode !== "Simulation" && !viewSchematic)) {
-          hud.textContent = `${activeCardName()} → ${label}`;
+          const card = activeCardName();
+          const access = cellAccessState(gx, gy, card, latestData);
+          const suffix = access === "pocket"
+            ? " · Pocket Open"
+            : access === "locked"
+              ? (gy < (latestData?.territory_rules?.pocket_min_y ?? 0.25)
+                ? " · Locked (Deep)"
+                : ` · Locked (${gx < 0.5 ? "Left" : "Right"} Tower Up)`)
+              : (cardPlacementMode(card, latestData) === "anywhere" ? " · Anywhere" : "");
+          hud.textContent = `${card} → ${label}${suffix}`;
           hud.hidden = false;
         }
       };
@@ -785,14 +818,49 @@ byId("simulation").onsubmit = handle(() => post("simulation", {
   active: byId("active").checked,
   connected: byId("connected").checked,
   elixir: Number(byId("set-elixir").value),
+  enemy_left_destroyed: byId("sim-left-down").checked,
+  enemy_right_destroyed: byId("sim-right-down").checked,
 }));
+
+const toggleLeftTower = handle(() => post("territory", {
+  enemy_left_destroyed: !latestData?.state?.enemy_left_destroyed,
+}));
+const toggleRightTower = handle(() => post("territory", {
+  enemy_right_destroyed: !latestData?.state?.enemy_right_destroyed,
+}));
+byId("tower-left-btn").onclick = toggleLeftTower;
+byId("tower-right-btn").onclick = toggleRightTower;
+byId("arena-tower-left").onclick = toggleLeftTower;
+byId("arena-tower-right").onclick = toggleRightTower;
+
+byId("sim-enemy-apply").onclick = handle(() => {
+  const val = byId("sim-enemy-zone").value;
+  return post("threats", {zones: val ? [val] : []});
+});
+
+byId("ai-play-btn").onclick = handle(async () => {
+  const res = await post("ai/execute");
+  if (res.commands?.length) {
+    const first = res.commands[0];
+    flashArenaTarget(first.position);
+    showDeployPointer(first.card, first.position);
+    setLifecycle("queued", `${first.card} → ${first.position.zone} · AI queued`, "wait");
+  }
+});
+
+byId("ai-auto-btn").onclick = handle(() => post("ai/auto", {enabled: !latestData?.auto_counter}));
 
 byId("controller").onsubmit = handle(async () => {
   const serial = byId("device").value;
   deviceActionError = "";
   byId("devices-status").textContent = "Connecting to phone…";
+  const canArmLive = Boolean(
+    latestData?.live_input_enabled
+    && latestData?.battle_reference
+    && Object.keys(latestData?.taught_cards || {}).length > 0
+  );
   try {
-    const state = await post("controller/connect", {serial, mode: "Dry Run"});
+    const state = await post("controller/connect", {serial, mode: canArmLive ? "Live" : "Dry Run"});
     selectedPhone = serial;
     clearCalibrationFrame();
     render(state);
@@ -1034,10 +1102,12 @@ byId("teach-card").onsubmit = handle(async () => {
 }, "calibration-status");
 
 fetch("/api/cards").then(response => response.json()).then(cards => {
+  cardsCatalog = cards || {};
   byId("teach-name").replaceChildren(
     new Option("Choose card name", ""),
-    ...Object.keys(cards).sort().map(card => new Option(card, card))
+    ...Object.keys(cardsCatalog).sort().map(card => new Option(card, card))
   );
+  if (latestData) renderTerritoryState(latestData);
 }).catch(error => { byId("calibration-status").textContent = error.message; });
 
 /* ---------------- EVENT LOG FILTERING ---------------- */
@@ -1129,10 +1199,21 @@ function renderMarkers(data) {
   layoutArenaGrid(data);
   const phoneVisible = data.mode !== "Simulation" && !viewSchematic;
   const markersEl = byId("markers");
+  const enemyEl = byId("enemy-markers");
   if (phoneVisible && (!byId("show-phone-markers").checked || !data.frame_available || !data.calibration?.arena)) {
     markersEl.replaceChildren();
+    enemyEl.replaceChildren();
     return;
   }
+  const box = arenaRect(data);
+  const threats = data.state?.enemy_threats || [];
+  enemyEl.replaceChildren(...threats.map(t => {
+    const marker = item("div", `Enemy ${t.zone}`, "marker enemy-threat");
+    marker.style.left = (box.left + t.x * box.width) + "px";
+    marker.style.top = (box.top + t.y * box.height) + "px";
+    return marker;
+  }));
+
   const rows = data.history
     .filter(row => row.status === "simulated" || row.status === "success" || row.status === "input_sent")
     .slice(0, 5)
@@ -1142,7 +1223,6 @@ function renderMarkers(data) {
   const now = Date.now();
   const activeRows = rows.filter(row => (markerExpiry.get(row.command_id) || 0) > now);
 
-  const box = arenaRect(data);
   markersEl.replaceChildren(...activeRows.map(row => {
     const marker = item("div", `${row.card} (${row.position.zone})`, "marker");
     marker.style.left = (box.left + row.position.x * box.width) + "px";
@@ -1243,6 +1323,56 @@ function historyLabel(row) {
     return /requires \d+ elixir/i.test(row.message || "") ? "TIMEOUT" : "BLOCKED";
   }
   return row.status.toUpperCase();
+}
+
+function renderTerritoryState(data) {
+  const st = data?.state;
+  const leftDown = Boolean(st?.enemy_left_destroyed);
+  const rightDown = Boolean(st?.enemy_right_destroyed);
+  const card = activeCardName();
+  const mode = cardPlacementMode(card, data);
+
+  byId("arena-tower-left").classList.toggle("destroyed", leftDown);
+  byId("arena-tower-right").classList.toggle("destroyed", rightDown);
+
+  const lBtn = byId("tower-left-btn");
+  const rBtn = byId("tower-right-btn");
+  lBtn.classList.toggle("down", leftDown);
+  lBtn.setAttribute("aria-pressed", String(leftDown));
+  lBtn.textContent = leftDown ? "L Pocket ✓" : "L Tower";
+
+  rBtn.classList.toggle("down", rightDown);
+  rBtn.setAttribute("aria-pressed", String(rightDown));
+  rBtn.textContent = rightDown ? "R Pocket ✓" : "R Tower";
+
+  const rulePill = byId("card-rule-pill");
+  if (mode === "anywhere") {
+    rulePill.textContent = `${card}: Anywhere`;
+    rulePill.className = "rule-pill mono anywhere";
+  } else if (leftDown && rightDown) {
+    rulePill.textContent = `${card}: Own + Both Pockets`;
+    rulePill.className = "rule-pill mono expanded";
+  } else if (leftDown) {
+    rulePill.textContent = `${card}: Own + Left Pocket`;
+    rulePill.className = "rule-pill mono expanded";
+  } else if (rightDown) {
+    rulePill.textContent = `${card}: Own + Right Pocket`;
+    rulePill.className = "rule-pill mono expanded";
+  } else {
+    rulePill.textContent = `${card}: Own Side Only`;
+    rulePill.className = "rule-pill mono";
+  }
+
+  document.querySelectorAll("#arena-grid .grid-cell").forEach(cell => {
+    const gx = Number(cell.dataset.gx);
+    const gy = Number(cell.dataset.gy);
+    const access = cellAccessState(gx, gy, card, data);
+    cell.classList.toggle("pocket-unlocked", access === "pocket");
+    cell.classList.toggle("locked-zone", access === "locked");
+  });
+
+  if (document.activeElement !== byId("sim-left-down")) byId("sim-left-down").checked = leftDown;
+  if (document.activeElement !== byId("sim-right-down")) byId("sim-right-down").checked = rightDown;
 }
 
 /* ---------------- MAIN RENDER LOOP ---------------- */
@@ -1349,10 +1479,30 @@ function render(data) {
     }
   }
 
-  // HAND CARDS
+  // HAND CARDS & TERRITORY & AI TACTICS
   byId("hand").replaceChildren(...state.hand.map(card =>
     buildCardSlot(card, state.elixir, Boolean(card.card && selectedCard === card.card))
   ));
+  renderTerritoryState(data);
+
+  const threats = state.enemy_threats || [];
+  const threatPill = byId("ai-threat-pill");
+  threatPill.classList.toggle("active", threats.length > 0);
+  threatPill.textContent = threats.length
+    ? `Enemy: ${threats.map(t => t.zone).join(", ")}`
+    : "No threats";
+
+  const rec = data.ai_suggestion;
+  byId("ai-suggest-text").textContent = rec
+    ? `${rec.card} → ${rec.zone} · ${rec.reason}`
+    : "Waiting for enemy threat or 9+ elixir";
+  byId("ai-play-btn").disabled = !rec || data.stopped;
+
+  const autoBtn = byId("ai-auto-btn");
+  const autoOn = Boolean(data.auto_counter);
+  autoBtn.classList.toggle("auto-on", autoOn);
+  autoBtn.setAttribute("aria-pressed", String(autoOn));
+  autoBtn.textContent = autoOn ? "Auto: On" : "Auto: Off";
 
   // ELIXIR BAR (DISTINGUISHES UNAVAILABLE "— / 10" FROM CONFIRMED ZERO "0.0 / 10")
   const elixirAvailable = state.connected && (state.simulated || state.match_active || state.elixir_confidence >= 0.5);

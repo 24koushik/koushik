@@ -16,6 +16,38 @@ class GameController(Protocol):
     async def deploy(self, slot: int, position: Position) -> tuple[str, str]: ...
 
 
+ANYWHERE_TROOPS = {"Miner"}
+TERRITORY_SPELLS = {"The Log", "Barbarian Barrel"}
+POCKET_MIN_Y = 0.25
+
+
+def card_placement_mode(card: str) -> Literal["anywhere", "territory"]:
+    """Return whether a card can deploy anywhere or must obey unlocked territory."""
+    if card in ANYWHERE_TROOPS:
+        return "anywhere"
+    details = CARDS.get(card)
+    if details and details.get("type") == "spell" and card not in TERRITORY_SPELLS:
+        return "anywhere"
+    return "territory"
+
+
+def is_position_allowed(card: str, x: float, y: float, state: GameState) -> tuple[bool, str | None]:
+    """Check Clash Royale territory rules for card placement, including destroyed-tower pockets."""
+    if card_placement_mode(card) == "anywhere":
+        return True, None
+    if y >= 0.5:
+        return True, None
+    if y < POCKET_MIN_Y:
+        return False, f"{card} must stay on your side of the arena (or inside an unlocked enemy pocket)."
+    side_destroyed = state.enemy_left_destroyed if x < 0.5 else state.enemy_right_destroyed
+    if side_destroyed:
+        return True, None
+    side_name = "left" if x < 0.5 else "right"
+    return False, (
+        f"This card must be placed on your side of the arena until the opponent's {side_name} tower is destroyed."
+    )
+
+
 def validate(command: Command, state: GameState) -> int:
     if not state.connected or not state.match_active or time() - state.timestamp > 2:
         raise ValueError("A recent, connected, active game state is required.")
@@ -24,8 +56,9 @@ def validate(command: Command, state: GameState) -> int:
         raise ValueError(f"{command.card} is not currently in your hand.")
     if card.confidence < 0.85 or state.elixir_confidence < 0.8:
         raise ValueError("Card or elixir recognition confidence is too low.")
-    if CARDS[command.card]["type"] != "spell" and command.position.y < 0.5:
-        raise ValueError("This card must be placed on your side of the arena.")
+    allowed, reason = is_position_allowed(command.card, command.position.x, command.position.y, state)
+    if not allowed:
+        raise ValueError(reason)
     if state.elixir < card.cost:
         raise InsufficientElixirError(
             f"{command.card} requires {card.cost} elixir; you have {int(state.elixir)}."
@@ -60,6 +93,8 @@ class Engine:
         self.current: Command | None = None
         self.wait_deadline: float | None = None
         self.stopped = False
+        self.auto_counter = False
+        self._last_auto_at = 0.0
         self.stop_listening = lambda: None
         self.announce = lambda message: None
         self.previous_position: Position | None = None
@@ -110,6 +145,10 @@ class Engine:
             elif control == "emergency":
                 self.stop_listening()
                 self.emergency()
+            elif control == "ai":
+                if self.stopped:
+                    raise ValueError("Emergency stop is active. Resume before submitting.")
+                return self.submit_ai_move(from_voice=from_voice, speech_latency_ms=speech_latency_ms)
             else:
                 self.clear(one=control == "cancel")
             return []
@@ -145,12 +184,46 @@ class Engine:
 
     def emergency(self) -> None:
         self.stopped = True
+        self.auto_counter = False
         self.wait_deadline = None
         self.clear()
         self.emit("emergency_stop", message="Emergency stop activated.")
         if self.worker and not self.worker.done():
             self.worker.cancel()
             self.worker = None
+
+    def submit_ai_move(self, from_voice: bool = False, speech_latency_ms: float = 0.0) -> list[Command]:
+        from backend.core.tactics import recommend_counter_move
+
+        state = self.game.state()
+        rec = recommend_counter_move(state)
+        if rec is None:
+            raise ValueError("No legal AI counter play available for current elixir, hand, or threats.")
+        self.emit("ai_move", card=rec["card"], zone=rec["zone"], reason=rec["reason"])
+        pointer = Position(zone=rec["zone"], x=rec["x"], y=rec["y"])
+        return self.submit(
+            f"{rec['card']} {rec['zone']}",
+            from_voice=from_voice,
+            speech_latency_ms=speech_latency_ms,
+            pointer=pointer,
+        )
+
+    def maybe_auto_counter(self, state: GameState | None = None) -> list[Command]:
+        if not self.auto_counter or self.stopped or self.pending or self.current is not None:
+            return []
+        now = monotonic()
+        if now - self._last_auto_at < 2.8:
+            return []
+        st = state or self.game.state()
+        if not st.connected or not st.match_active or not st.enemy_threats:
+            return []
+        try:
+            cmds = self.submit_ai_move()
+            if cmds:
+                self._last_auto_at = now
+            return cmds
+        except ValueError:
+            return []
 
     def record(
         self,

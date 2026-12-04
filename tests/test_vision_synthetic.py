@@ -355,3 +355,99 @@ def test_backend_vision_loop_publishes_synthetic_frame(calibrated_vision):
     debug_bytes = engine.latest_debug_png or engine.latest_debug_jpeg
     image = cv2.imdecode(np.frombuffer(debug_bytes, np.uint8), cv2.IMREAD_COLOR)
     assert image.shape == frame.shape and not np.array_equal(image, frame)
+
+
+def test_enemy_tower_collapse_detection_with_hysteresis(calibrated_vision):
+    calibration, vision = calibrated_vision
+    al, at, ar, ab = calibration["arena"]
+    base = make_frame(calibration, DECK[:4], 6)
+    h, w = base.shape[:2]
+
+    def paint_tower(img, left=True, intact=True):
+        nx = 0.20 if left else 0.80
+        cx = round((al + nx * (ar - al)) * w)
+        cy = round((at + 0.18 * (ab - at)) * h)
+        color = (25, 25, 235) if intact else (40, 90, 40)
+        cv2.rectangle(img, (cx - 16, cy - 12), (cx + 16, cy + 12), color, -1)
+
+    intact_frame = base.copy()
+    paint_tower(intact_frame, left=True, intact=True)
+    paint_tower(intact_frame, left=False, intact=True)
+    st0 = vision.analyze(intact_frame)
+    assert st0.enemy_left_destroyed is False and st0.enemy_right_destroyed is False
+
+    left_fallen_frame = base.copy()
+    paint_tower(left_fallen_frame, left=True, intact=False)
+    paint_tower(left_fallen_frame, left=False, intact=True)
+    for _ in range(4):
+        st_mid = vision.analyze(left_fallen_frame)
+        assert st_mid.enemy_left_destroyed is False
+    st_open = vision.analyze(left_fallen_frame)
+    assert st_open.enemy_left_destroyed is True
+    assert st_open.enemy_right_destroyed is False
+
+
+def test_enemy_threat_detection_ignores_static_towers(calibrated_vision):
+    calibration, vision = calibrated_vision
+    al, at, ar, ab = calibration["arena"]
+    frame = make_frame(calibration, DECK[:4], 6)
+    h, w = frame.shape[:2]
+
+    # Paint static enemy tower HP bars (must be ignored)
+    for nx in (0.20, 0.80):
+        tx, ty = round((al + nx * (ar - al)) * w), round((at + 0.18 * (ab - at)) * h)
+        cv2.rectangle(frame, (tx - 16, ty - 12), (tx + 16, ty + 12), (20, 20, 240), -1)
+
+    # Paint a moving enemy HP bar in friendly half (~F2: x=0.25, y=0.69)
+    ex, ey = round((al + 0.25 * (ar - al)) * w), round((at + 0.69 * (ab - at)) * h)
+    cv2.rectangle(frame, (ex - 10, ey - 3), (ex + 10, ey + 3), (15, 15, 245), -1)
+
+    st = vision.analyze(frame)
+    assert len(st.enemy_threats) == 1
+    assert st.enemy_threats[0].zone == "F2"
+    assert st.enemy_threats[0].lane == "left"
+    assert st.enemy_threats[0].severity == "high"
+
+
+def test_enemy_threat_detection_ignores_red_toast_and_own_tower_rubble(calibrated_vision):
+    calibration, vision = calibrated_vision
+    al, at, ar, ab = calibration["arena"]
+    frame = make_frame(calibration, DECK[:4], 1)
+    h, w = frame.shape[:2]
+
+    # Centered horizontal red toast text ("Not enough Elixir!" across row F/G)
+    toast_y = round((at + 0.77 * (ab - at)) * h)
+    for x0, x1 in ((0.27, 0.35), (0.39, 0.56), (0.60, 0.74)):
+        cv2.rectangle(
+            frame,
+            (round((al + x0 * (ar - al)) * w), toast_y - 4),
+            (round((al + x1 * (ar - al)) * w), toast_y + 4),
+            (18, 18, 240),
+            -1,
+        )
+
+    # Own destroyed Right Princess Tower rubble sparks (~H5/H6)
+    rx = round((al + 0.80 * (ar - al)) * w)
+    ry = round((at + 0.83 * (ab - at)) * h)
+    cv2.rectangle(frame, (rx - 10, ry - 4), (rx + 10, ry + 4), (15, 110, 240), -1)
+
+    # Real enemy unit at E6 (x=0.84, y=0.57)
+    ex = round((al + 0.84 * (ar - al)) * w)
+    ey = round((at + 0.57 * (ab - at)) * h)
+    cv2.rectangle(frame, (ex - 9, ey - 3), (ex + 9, ey + 3), (15, 15, 245), -1)
+
+    st = vision.analyze(frame)
+    assert [t.zone for t in st.enemy_threats] == ["E6"]
+
+
+def test_unaffordable_greyed_out_cards_still_recognized(calibrated_vision):
+    calibration, vision = calibrated_vision
+    frame = make_frame(calibration, DECK[:4], 1)
+    # Desaturate slots into grayscale while preserving card art luminance
+    for sx1, sy1, sx2, sy2 in calibration["slots"]:
+        x1, y1 = round(sx1 * frame.shape[1]), round(sy1 * frame.shape[0])
+        x2, y2 = round(sx2 * frame.shape[1]), round(sy2 * frame.shape[0])
+        gray = cv2.cvtColor(frame[y1:y2, x1:x2], cv2.COLOR_BGR2GRAY)
+        frame[y1:y2, x1:x2] = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
+    st = vision.analyze(frame)
+    assert [c.card for c in st.hand] == list(DECK[:4])

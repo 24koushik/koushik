@@ -22,12 +22,13 @@ from backend.controller.adb import (
 )
 from backend.controller.phone_setup import PhoneSetup
 from backend.controller.video import PhoneVideo
-from backend.core.engine import Engine
+from backend.core.engine import ANYWHERE_TROOPS, POCKET_MIN_Y, TERRITORY_SPELLS, Engine
+from backend.core.tactics import recommend_counter_move
 from backend.mock.game import MockGame
-from backend.models import CalibrationConfig, Position
+from backend.models import CalibrationConfig, EnemyThreat, Position
 from backend.vision.engine import VisionEngine
 from backend.voice.macros import load_macros, save_macros
-from backend.voice.parser import CARDS, CONTROL, ZONES, normalize
+from backend.voice.parser import CARDS, CONTROL, ZONES, grid_to_xy, normalize
 from backend.voice.speech import FasterWhisperSpeech, VoskSpeech
 from backend.voice.tts import SpokenConfirmation
 
@@ -157,9 +158,21 @@ async def _vision_loop(app: FastAPI, controller: RealGameController | None = Non
                     if png:
                         resolution = width, height
                         native = resolution
-                    controller.publish(state.model_copy(update={
-                        "timestamp": frame_time, "screen_width": resolution[0], "screen_height": resolution[1],
-                    }), slot_images)
+                    override = getattr(app.state, "territory_override", {"left": False, "right": False})
+                    if not state.match_active:
+                        override["left"] = False
+                        override["right"] = False
+                    left_down = bool(state.match_active and (state.enemy_left_destroyed or override["left"]))
+                    right_down = bool(state.match_active and (state.enemy_right_destroyed or override["right"]))
+                    published_state = state.model_copy(update={
+                        "timestamp": frame_time,
+                        "screen_width": resolution[0],
+                        "screen_height": resolution[1],
+                        "enemy_left_destroyed": left_down,
+                        "enemy_right_destroyed": right_down,
+                    })
+                    controller.publish(published_state, slot_images)
+                    engine.maybe_auto_counter(published_state)
                     last_analysis = time.monotonic()
                     if vision_ms is not None:
                         engine.vision_ms = vision_ms
@@ -261,6 +274,7 @@ async def lifespan(app: FastAPI):
     app.state.connection_lock = asyncio.Lock()
     app.state.vision_task = None
     app.state.shutting_down = False
+    app.state.territory_override = {"left": False, "right": False}
     try:
         app.state.vision = VisionEngine(app.state.calibration, ASSETS_CARDS)
     except Exception:
@@ -333,6 +347,21 @@ class Simulation(BaseModel):
     active: bool = True
     connected: bool = True
     elixir: float = Field(default=8, ge=0, le=10)
+    enemy_left_destroyed: bool | None = None
+    enemy_right_destroyed: bool | None = None
+
+
+class TerritoryUpdate(BaseModel):
+    enemy_left_destroyed: bool | None = None
+    enemy_right_destroyed: bool | None = None
+
+
+class ThreatUpdate(BaseModel):
+    zones: list[str] = Field(default_factory=list)
+
+
+class AutoCounterToggle(BaseModel):
+    enabled: bool
 
 
 class ControllerConnect(BaseModel):
@@ -372,11 +401,14 @@ class AdbAddress(BaseModel):
 
 def snapshot() -> dict:
     engine: Engine = app.state.engine
+    game_state = engine.game.state()
     return {
         "mode": engine.mode,
         "listening": app.state.voice.listening,
         "stopped": engine.stopped,
-        "state": engine.game.state().model_dump(),
+        "state": game_state.model_dump(),
+        "ai_suggestion": recommend_counter_move(game_state),
+        "auto_counter": engine.auto_counter,
         "pending": [item.model_dump() for item, _ in engine.pending],
         "current": engine.current.model_dump() if engine.current else None,
         "history": list(engine.history),
@@ -403,6 +435,11 @@ def snapshot() -> dict:
         "wait_remaining_s": engine.wait_remaining_s(),
         "wait_timeout_s": engine.wait_timeout_s,
         "adb_installed": app.state.adb.is_installed(),
+        "territory_rules": {
+            "pocket_min_y": POCKET_MIN_Y,
+            "anywhere_troops": sorted(ANYWHERE_TROOPS),
+            "territory_spells": sorted(TERRITORY_SPELLS),
+        },
         "vision_ms": engine.vision_ms,
         "capture_ms": engine.capture_ms,
         "capture_fps": engine.capture_fps,
@@ -754,7 +791,88 @@ async def simulation(config: Simulation):
     game.active = config.active
     game.connected = config.connected
     game.elixir = float(config.elixir)
+    if config.enemy_left_destroyed is not None:
+        game.enemy_left_destroyed = config.enemy_left_destroyed
+    if config.enemy_right_destroyed is not None:
+        game.enemy_right_destroyed = config.enemy_right_destroyed
     game.last_update = time.monotonic()
+    return snapshot()
+
+
+@app.post("/api/territory")
+async def update_territory(body: TerritoryUpdate):
+    engine: Engine = app.state.engine
+    if isinstance(engine.game, RealGameController):
+        override = app.state.territory_override
+        if body.enemy_left_destroyed is not None:
+            override["left"] = body.enemy_left_destroyed
+        if body.enemy_right_destroyed is not None:
+            override["right"] = body.enemy_right_destroyed
+        st = engine.game.latest_state
+        engine.game.publish(st.model_copy(update={
+            "enemy_left_destroyed": override["left"],
+            "enemy_right_destroyed": override["right"],
+        }), engine.game.slot_images)
+    else:
+        game = app.state.mock_game
+        if body.enemy_left_destroyed is not None:
+            game.enemy_left_destroyed = body.enemy_left_destroyed
+        if body.enemy_right_destroyed is not None:
+            game.enemy_right_destroyed = body.enemy_right_destroyed
+    engine.emit(
+        "vision",
+        source="territory",
+        enemy_left_destroyed=bool(engine.game.state().enemy_left_destroyed),
+        enemy_right_destroyed=bool(engine.game.state().enemy_right_destroyed),
+    )
+    return snapshot()
+
+
+@app.post("/api/threats")
+async def update_threats(body: ThreatUpdate):
+    engine: Engine = app.state.engine
+    threats: list[EnemyThreat] = []
+    for raw_zone in body.zones[:4]:
+        z = raw_zone.strip().upper()
+        try:
+            x, y = grid_to_xy(z)
+        except ValueError as err:
+            raise HTTPException(422, f"Invalid threat grid cell: {raw_zone}") from err
+        lane = "left" if x < 0.42 else "right" if x > 0.58 else "center"
+        severity = "high" if y >= 0.50 else "medium" if y >= 0.30 else "low"
+        threats.append(EnemyThreat(zone=z, x=x, y=y, lane=lane, severity=severity))
+    if isinstance(engine.game, RealGameController):
+        st = engine.game.latest_state
+        updated = st.model_copy(update={"enemy_threats": threats})
+        engine.game.publish(updated, engine.game.slot_images)
+        engine.maybe_auto_counter(updated)
+    else:
+        app.state.mock_game.enemy_threats = threats
+        engine.maybe_auto_counter(app.state.mock_game.state())
+    engine.emit("vision", source="threats", count=len(threats))
+    return snapshot()
+
+
+@app.post("/api/ai/execute")
+async def ai_execute():
+    engine: Engine = app.state.engine
+    if app.state.connection_lock.locked():
+        raise HTTPException(409, "Wait for the phone mode to finish changing.")
+    try:
+        cmds = engine.submit_ai_move()
+        return {"commands": [cmd.model_dump() for cmd in cmds], "state": snapshot()}
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@app.post("/api/ai/auto")
+async def ai_auto_toggle(body: AutoCounterToggle):
+    engine: Engine = app.state.engine
+    if body.enabled and engine.stopped:
+        raise HTTPException(409, "Resume before enabling Auto-Counter.")
+    engine.auto_counter = body.enabled
+    if body.enabled:
+        engine.maybe_auto_counter()
     return snapshot()
 
 

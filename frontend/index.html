@@ -78,8 +78,8 @@
       </div>
 
       <div id="arena" aria-label="Arena surface with deployment grid and markers">
-        <div class="tower enemy left-t" title="Enemy Left Princess Tower"></div>
-        <div class="tower enemy right-t" title="Enemy Right Princess Tower"></div>
+        <div class="tower enemy left-t" id="arena-tower-left" title="Enemy Left Princess Tower (click to toggle destroyed)"></div>
+        <div class="tower enemy right-t" id="arena-tower-right" title="Enemy Right Princess Tower (click to toggle destroyed)"></div>
         <div class="river"><i></i><i></i></div>
         <div class="tower own left-t" title="Own Left Princess Tower"></div>
         <div class="tower own right-t" title="Own Right Princess Tower"></div>
@@ -100,6 +100,7 @@
 
         <div id="arena-grid"></div>
         <div id="grid-flash" hidden></div>
+        <div id="enemy-markers"></div>
         <div id="markers"></div>
         <div id="deploy-pointer" hidden><i></i><span></span></div>
         <div id="touch-ripple" hidden></div>
@@ -137,10 +138,15 @@
         <div class="legend" aria-label="Arena marker legend">
           <span><i class="leg-dot own"></i>Own deploy</span>
           <span><i class="leg-dot enemy"></i>Enemy</span>
+          <span><i class="leg-dot pocket"></i>Pocket</span>
           <span><i class="leg-dot ptr"></i>Target</span>
-          <span><i class="leg-dot tap"></i>Touch</span>
         </div>
         <div class="arena-footer-right">
+          <div class="territory-toggles" role="group" aria-label="Opponent Princess Tower state">
+            <button type="button" id="tower-left-btn" class="mini-btn tower-toggle-btn" aria-pressed="false" title="Toggle Enemy Left Princess Tower destroyed (unlocks C1–D3)">L Tower</button>
+            <button type="button" id="tower-right-btn" class="mini-btn tower-toggle-btn" aria-pressed="false" title="Toggle Enemy Right Princess Tower destroyed (unlocks C4–D6)">R Tower</button>
+            <span id="card-rule-pill" class="rule-pill mono">Own Side</span>
+          </div>
           <div class="feed-toggles" id="feed-toggles" hidden>
             <label class="toggle-pill"><input type="checkbox" id="debug-feed"> Vision boxes</label>
             <label class="toggle-pill"><input type="checkbox" id="show-phone-markers" checked> Markers</label>
@@ -225,6 +231,18 @@
             <p id="error" role="alert"></p>
           </div>
 
+          <!-- AI ENEMY DETECTION & TACTICAL COUNTER BAR -->
+          <div id="ai-tactical-bar" class="ai-tactical-bar">
+            <div class="ai-tactical-info">
+              <span id="ai-threat-pill" class="threat-pill mono">No threats</span>
+              <span id="ai-suggest-text" class="ai-suggest-text">Waiting for enemy or 9+ elixir</span>
+            </div>
+            <div class="ai-tactical-actions">
+              <button type="button" id="ai-play-btn" class="mini-btn primary-subtle" disabled>Play AI</button>
+              <button type="button" id="ai-auto-btn" class="mini-btn" aria-pressed="false" title="Automatically deploy tactical counters when enemies appear">Auto: Off</button>
+            </div>
+          </div>
+
           <!-- RECENT & SAVED MACROS -->
           <div class="presets-wrap">
             <div class="presets-head">
@@ -286,9 +304,22 @@
           <form id="simulation" class="actions">
             <label class="toggle-pill"><input type="checkbox" id="active" checked> Match active</label>
             <label class="toggle-pill"><input type="checkbox" id="connected" checked> Connected</label>
+            <label class="toggle-pill"><input type="checkbox" id="sim-left-down"> Left tower down</label>
+            <label class="toggle-pill"><input type="checkbox" id="sim-right-down"> Right tower down</label>
             <label class="elixir-input">Elixir <input id="set-elixir" type="number" min="0" max="10" step="1" value="8" required></label>
             <button type="submit" class="primary-btn">Apply</button>
           </form>
+          <div class="actions sim-threat-row">
+            <select id="sim-enemy-zone" aria-label="Simulated enemy threat cell">
+              <option value="">No enemy threats</option>
+              <option value="D2">Enemy at D2 (Left Bridge)</option>
+              <option value="D5">Enemy at D5 (Right Bridge)</option>
+              <option value="F2">Enemy push at F2</option>
+              <option value="F5">Enemy push at F5</option>
+              <option value="E3">Enemy at E3 (Mid Left)</option>
+            </select>
+            <button type="button" id="sim-enemy-apply" class="secondary">Set Enemy</button>
+          </div>
         </section>
 
         <section id="phone-stepper-section">
@@ -307,7 +338,7 @@
             </div>
             <form id="controller" class="actions">
               <select id="device" aria-label="Android device" required><option value="">Select USB / ADB device</option></select>
-              <button type="submit" class="primary-btn">Connect (Dry Run)</button>
+              <button type="submit" class="primary-btn">Connect</button>
               <button type="button" id="disconnect" class="secondary">Disconnect</button>
               <button type="button" id="refresh" class="secondary">Refresh</button>
             </form>

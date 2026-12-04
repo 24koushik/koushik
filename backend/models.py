@@ -26,6 +26,14 @@ class HandCard(BaseModel):
     confidence: float = Field(ge=0, le=1)
 
 
+class EnemyThreat(BaseModel):
+    zone: str
+    x: float = Field(ge=0, le=1)
+    y: float = Field(ge=0, le=1)
+    lane: Literal["left", "right", "center"]
+    severity: Literal["high", "medium", "low"] = "medium"
+
+
 class GameState(BaseModel):
     timestamp: float
     match_active: bool
@@ -36,6 +44,9 @@ class GameState(BaseModel):
     hand: list[HandCard] = Field(min_length=4, max_length=4)
     screen_width: int
     screen_height: int
+    enemy_left_destroyed: bool = False
+    enemy_right_destroyed: bool = False
+    enemy_threats: list[EnemyThreat] = Field(default_factory=list)
 
 
 class ExecutionResult(BaseModel):

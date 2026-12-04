@@ -5,6 +5,7 @@ import os
 import queue
 import threading
 from array import array
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic
@@ -40,7 +41,7 @@ class Release:
 class AdaptiveNoiseGate:
     """Tracks ambient room noise floor and gates background chatter/hum."""
 
-    def __init__(self, min_rms: float = 180.0, snr_multiplier: float = 2.0, hangover_chunks: int = 5):
+    def __init__(self, min_rms: float = 110.0, snr_multiplier: float = 1.8, hangover_chunks: int = 6):
         self.min_rms = min_rms
         self.snr_multiplier = snr_multiplier
         self.hangover_chunks = hangover_chunks
@@ -57,7 +58,7 @@ class AdaptiveNoiseGate:
             self._hangover = self.hangover_chunks
             return True
         # Slowly adapt noise floor upward or downward to match ambient room level
-        self.noise_floor = max(80.0, min(2500.0, self.noise_floor * 0.94 + rms * 0.06))
+        self.noise_floor = max(60.0, min(2200.0, self.noise_floor * 0.94 + rms * 0.06))
         if self._hangover > 0:
             self._hangover -= 1
             return True
@@ -123,16 +124,18 @@ class MicrophoneSpeech:
         last_level = 0.0
         gate = self.noise_gate
         gate_was_open = False
+        pre_roll: deque[bytes] = deque(maxlen=2)
 
         def callback(indata, frames, timing, status):
             nonlocal last_level, gate_was_open
             with self._gate:
                 if self.shutdown.is_set() or (self._ptt and not self._active):
                     return
-                if self._audio.qsize() >= 60:
-                    self.shutdown.set()
-                    loop.call_soon_threadsafe(on_error, "Microphone processing could not keep up.")
-                    return
+                if self._audio.qsize() >= 80:
+                    try:
+                        self._audio.get_nowait()
+                    except queue.Empty:
+                        pass
                 raw = bytes(indata)
                 if on_level is not None:
                     now = monotonic()
@@ -143,11 +146,16 @@ class MicrophoneSpeech:
                         last_level = now
                 if not self._ptt and self.noise_gate_enabled:
                     if gate.allow(raw):
+                        if not gate_was_open:
+                            while pre_roll:
+                                self._audio.put_nowait(denoise_pcm(pre_roll.popleft()))
                         gate_was_open = True
                         self._audio.put_nowait(denoise_pcm(raw))
-                    elif gate_was_open:
-                        gate_was_open = False
-                        self._audio.put_nowait(b"\x00" * len(raw))
+                    else:
+                        if gate_was_open:
+                            gate_was_open = False
+                            self._audio.put_nowait(b"\x00" * len(raw))
+                        pre_roll.append(raw)
                 else:
                     self._audio.put_nowait(raw)
 
@@ -183,11 +191,14 @@ class MicrophoneSpeech:
         self.thread.start()
 
     def _sample_rate(self, sd, device) -> int:
+        rate = int(sd.query_devices(device, "input")["default_samplerate"])
+        if rate >= 16000:
+            return rate
         try:
             sd.check_input_settings(device=device, samplerate=16000, channels=1, dtype="int16")
             return 16000
         except Exception:
-            return int(sd.query_devices(device, "input")["default_samplerate"])
+            return max(8000, rate)
 
     def stop(self) -> None:
         with self._gate:
@@ -197,23 +208,37 @@ class MicrophoneSpeech:
 
 
 def build_domain_grammar() -> str:
-    """Build a focused, high-signal JSON grammar constraining Vosk to core Clash Royale commands."""
+    """Build a focused JSON grammar covering all Clash Royale cards, aliases, zones, and grids."""
     from backend.voice.macros import load_macros
-    from backend.voice.parser import CONTROL, ZONES, normalize
+    from backend.voice.parser import (
+        CARDS,
+        CONTROL,
+        FILLER,
+        GRID_ROWS,
+        NUMBER_WORDS,
+        POINTER_ZONES,
+        RELATIVE_OFFSETS,
+        ROW_WORDS,
+        ZONES,
+        normalize,
+    )
 
-    core_cards = [
-        "valkyrie", "fireball", "knight", "archers", "mini pekka", "cannon", "giant", "arrows",
-        "hog rider", "minions", "musketeer", "baby dragon", "mega knight", "goblin barrel",
-        "skeletons", "zap", "the log", "wizard", "witch", "prince", "balloon", "pekka",
-        "valk", "night",
-    ]
     phrases: set[str] = {
-        "drop", "deploy", "place", "play", "then", "and", "[unk]",
-        "here", "there", "pointer", "mouse",
-        "be", "bee", "see", "sea", "dee", "ee", "ef", "gee", "aitch", "won", "tree",
-        *core_cards,
+        "[unk]",
+        "then",
+        "and",
+        "here",
+        "there",
+        *FILLER,
+        *(w for w in ROW_WORDS if w != "aitch"),
+        *NUMBER_WORDS.keys(),
     }
-    for zone in ZONES:
+    for name, details in CARDS.items():
+        for alias in [name, *details.get("aliases", [])]:
+            norm = normalize(alias)
+            if norm:
+                phrases.add(norm)
+    for zone in ZONES.keys() | RELATIVE_OFFSETS.keys() | POINTER_ZONES:
         norm = normalize(zone)
         if norm:
             phrases.add(norm)
@@ -225,9 +250,21 @@ def build_domain_grammar() -> str:
         norm = normalize(macro)
         if norm:
             phrases.add(norm)
-    for row in ("a", "b", "c", "d", "e", "f", "g", "h"):
-        for num_word in ("one", "two", "three", "four", "five", "six"):
-            phrases.add(f"{row} {num_word}")
+    num_tokens = ("one", "won", "two", "to", "too", "three", "tree", "four", "for", "five", "six")
+    row_tokens = (
+        *"abcdefgh",
+        "ay", "eh", "hey", "alpha",
+        "be", "bee", "bravo",
+        "see", "sea", "charlie",
+        "dee", "the", "delta",
+        "ee", "he", "echo",
+        "if", "of", "off", "foxtrot",
+        "gee", "ji", "golf",
+        "age", "edge", "each", "hotel",
+    )
+    for row in row_tokens:
+        for num in num_tokens:
+            phrases.add(f"{row} {num}")
     return json.dumps(sorted(phrases))
 
 
@@ -296,11 +333,30 @@ class VoskSpeech(MicrophoneSpeech):
         previous = ""
         stable_count = 0
 
+        _CONTINUATION_TAIL = {
+            "then", "and", "to", "too", "on", "in", "at", "left", "right", "behind", "front", "back",
+            "high", "own", "enemy", "defensive", "more", "little", "further", "bit", "mini",
+            "mega", "hog", "goblin", "skeleton", "royal", "electro", "inferno", "ice", "baby",
+            "lava", "elixir", "magic", "battle", "flying", "wall", "bridge",
+            "a", "ay", "eh", "hey", "alpha",
+            "b", "be", "bee", "bravo",
+            "c", "see", "sea", "charlie",
+            "d", "dee", "the", "they", "delta",
+            "e", "ee", "he", "echo",
+            "f", "if", "of", "off", "foxtrot",
+            "g", "gee", "ji", "golf",
+            "h", "age", "edge", "each", "hotel",
+        }
+
         def _is_complete_command(candidate: str) -> bool:
             from backend.voice.parser import CONTROL, normalize, parse
 
-            if normalize(candidate) in CONTROL:
+            norm = normalize(candidate)
+            if norm in CONTROL:
                 return True
+            words = norm.split()
+            if not words or words[-1] in _CONTINUATION_TAIL:
+                return False
             try:
                 return bool(parse(candidate))
             except ValueError:
@@ -342,7 +398,7 @@ class VoskSpeech(MicrophoneSpeech):
                 return
             if text == previous:
                 stable_count += 1
-                if not self._ptt and stable_count == 2 and _is_complete_command(text):
+                if not self._ptt and stable_count == 5 and _is_complete_command(text):
                     recognizer.Reset()
                     previous = ""
                     stable_count = 0

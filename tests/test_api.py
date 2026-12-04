@@ -22,10 +22,24 @@ def test_api_and_websocket_pipeline(monkeypatch, tmp_path):
         assert res.status_code == 200
         assert len(res.json()["commands"]) == 2
 
-        # Simulation controls
+        # Simulation controls & dynamic territory pocket expansion
         sim = client.post("/api/simulation", json={"active": True, "connected": True, "elixir": 10})
         assert sim.status_code == 200
         assert sim.json()["state"]["simulated"] is True
+        terr = client.post("/api/territory", json={"enemy_left_destroyed": True, "enemy_right_destroyed": False})
+        assert terr.status_code == 200
+        assert terr.json()["state"]["enemy_left_destroyed"] is True
+        assert terr.json()["state"]["enemy_right_destroyed"] is False
+
+        threats = client.post("/api/threats", json={"zones": ["F2"]})
+        assert threats.status_code == 200
+        assert threats.json()["state"]["enemy_threats"][0]["zone"] == "F2"
+        assert threats.json()["ai_suggestion"] is not None
+        ai_res = client.post("/api/ai/execute")
+        assert ai_res.status_code == 200
+        assert len(ai_res.json()["commands"]) == 1
+        client.post("/api/threats", json={"zones": []})
+        client.post("/api/territory", json={"enemy_left_destroyed": False, "enemy_right_destroyed": False})
 
         # WebSocket streams state
         with client.websocket_connect("/ws/events") as ws:

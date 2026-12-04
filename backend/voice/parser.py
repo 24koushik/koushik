@@ -20,6 +20,13 @@ CONTROL = {
     "stop listening": "stop",
     "emergency stop": "emergency",
     "stop everything": "emergency",
+    "ai move": "ai",
+    "ai defend": "ai",
+    "auto counter": "ai",
+    "counter enemy": "ai",
+    "counter": "ai",
+    "defend": "ai",
+    "smart play": "ai",
 }
 
 FILLER = {
@@ -84,22 +91,43 @@ GRID_ROWS = "ABCDEFGH"
 GRID_COLS = 6
 ROW_WORDS = {
     "a": "A",
+    "ay": "A",
+    "eh": "A",
+    "hey": "A",
+    "alpha": "A",
     "b": "B",
     "be": "B",
     "bee": "B",
+    "bravo": "B",
     "c": "C",
     "see": "C",
     "sea": "C",
+    "charlie": "C",
     "d": "D",
     "dee": "D",
+    "the": "D",
+    "they": "D",
+    "delta": "D",
     "e": "E",
     "ee": "E",
+    "he": "E",
+    "echo": "E",
     "f": "F",
     "ef": "F",
+    "if": "F",
+    "of": "F",
+    "off": "F",
+    "foxtrot": "F",
     "g": "G",
     "gee": "G",
+    "ji": "G",
+    "golf": "G",
     "h": "H",
     "aitch": "H",
+    "age": "H",
+    "edge": "H",
+    "each": "H",
+    "hotel": "H",
 }
 NUMBER_WORDS = {
     "one": "1",
@@ -109,11 +137,18 @@ NUMBER_WORDS = {
     "too": "2",
     "three": "3",
     "tree": "3",
+    "free": "3",
     "four": "4",
     "for": "4",
+    "or": "4",
     "five": "5",
+    "fine": "5",
     "six": "6",
+    "sick": "6",
+    "fix": "6",
 }
+_TRAILING_VOICE_FILLER = {"please", "now", "fast", "quickly", "bro", "here"}
+_AMBIGUOUS_ROW_TOKENS = {"the", "he", "if", "of", "off"}
 
 
 def grid_to_xy(label: str) -> tuple[float, float]:
@@ -124,17 +159,39 @@ def grid_to_xy(label: str) -> tuple[float, float]:
 
 
 def _extract_grid(words: list[str]) -> tuple[str, list[str]] | None:
-    """Match trailing '<row><col>' or '<row> <col>' (including spoken numbers/letters) from words."""
+    """Match trailing or leading '<row><col>' / '<row> <col>' from words (tolerating trailing fillers)."""
     if not words:
         return None
-    last = NUMBER_WORDS.get(words[-1], words[-1])
+    clean_words = list(words)
+    while len(clean_words) >= 2 and clean_words[-1] in _TRAILING_VOICE_FILLER:
+        clean_words.pop()
+
+    last = NUMBER_WORDS.get(clean_words[-1], clean_words[-1])
     if len(last) == 2 and last[0].upper() in GRID_ROWS and last[1] in "123456":
-        return last.upper(), words[:-1]
-    if len(words) >= 2:
-        row = ROW_WORDS.get(words[-2].lower())
-        col = NUMBER_WORDS.get(words[-1], words[-1])
+        return last.upper(), clean_words[:-1]
+    if len(clean_words) >= 2:
+        row_tok = clean_words[-2].lower()
+        row = ROW_WORDS.get(row_tok)
+        col = NUMBER_WORDS.get(clean_words[-1], clean_words[-1])
+        # Avoid consuming leading filler ("the three musketeers") when no card precedes row_tok
         if row is not None and col in {"1", "2", "3", "4", "5", "6"}:
-            return f"{row}{col}", words[:-2]
+            if row_tok not in _AMBIGUOUS_ROW_TOKENS or len(clean_words) >= 3:
+                return f"{row}{col}", clean_words[:-2]
+
+    # Support leading grid format (e.g. "E3 Valkyrie", "deploy echo three giant")
+    idx = 0
+    while idx < len(clean_words) and clean_words[idx] in FILLER and clean_words[idx] not in ROW_WORDS:
+        idx += 1
+    trimmed = clean_words[idx:]
+    first = NUMBER_WORDS.get(trimmed[0], trimmed[0]) if trimmed else ""
+    if len(trimmed) >= 2 and len(first) == 2 and first[0].upper() in GRID_ROWS and first[1] in "123456":
+        return first.upper(), trimmed[1:]
+    if len(trimmed) >= 3:
+        row_tok = trimmed[0].lower()
+        row = ROW_WORDS.get(row_tok)
+        col = NUMBER_WORDS.get(trimmed[1], trimmed[1])
+        if row is not None and row_tok not in _AMBIGUOUS_ROW_TOKENS and col in {"1", "2", "3", "4", "5", "6"}:
+            return f"{row}{col}", trimmed[2:]
     return None
 
 
@@ -189,11 +246,14 @@ def parse(
             x, y = grid_to_xy(zone)
         else:
             cleaned = " ".join(word for word in words if word not in FILLER)
-            all_zones = ZONES.keys() | RELATIVE_OFFSETS.keys() | POINTER_ZONES
-            zone = next(
-                (name for name in sorted(all_zones, key=len, reverse=True) if cleaned.endswith(" " + name)),
-                None,
-            )
+            all_zones = sorted(ZONES.keys() | RELATIVE_OFFSETS.keys() | POINTER_ZONES, key=len, reverse=True)
+            zone = next((name for name in all_zones if cleaned.endswith(" " + name)), None)
+            spoken = cleaned[: -(len(zone) + 1)].strip() if zone is not None else ""
+            if zone is None:
+                lead_zone = next((name for name in all_zones if cleaned.startswith(name + " ")), None)
+                if lead_zone is not None:
+                    zone = lead_zone
+                    spoken = cleaned[len(lead_zone) + 1 :].strip()
             if zone is None:
                 if pointer_position is not None and cleaned:
                     try:
@@ -205,7 +265,6 @@ def parse(
                 else:
                     raise ValueError("Specify a supported placement for each card.")
             else:
-                spoken = cleaned[: -(len(zone) + 1)].strip()
                 if not spoken:
                     raise ValueError("Specify a card name before the placement.")
                 card, confidence = match_card(spoken)

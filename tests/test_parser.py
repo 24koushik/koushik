@@ -103,8 +103,18 @@ def test_pointer_target_resolution():
 
     # Spoken letter homophones and numbers for Vosk grid commands
     assert parse("fire ball a four")[0].position.zone == "A4"
+    assert parse("valkyrie ay one")[0].position.zone == "A1"
+    assert parse("valkyrie eh two please")[0].position.zone == "A2"
     assert parse("knight be three")[0].position.zone == "B3"
+    assert parse("knight the three")[0].position.zone == "D3"
     assert parse("archers see four")[0].position.zone == "C4"
+    assert parse("archers edge three")[0].position.zone == "H3"
+    assert parse("giant of five now")[0].position.zone == "F5"
+    assert parse("minions ji six")[0].position.zone == "G6"
+    assert parse("the three musketeers left bridge")[0].card == "Three Musketeers"
+    assert parse("echo three valkyrie")[0].position.zone == "E3"
+    assert parse("left bridge knight")[0].position.zone == "left bridge"
+    assert parse("E3 Mini P.E.K.K.A")[0].card == "Mini P.E.K.K.A"
 
     with pytest.raises(ValueError, match="mouse pointer"):
         parse("play knight here")

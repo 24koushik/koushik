@@ -20,10 +20,10 @@ def load_calibration() -> dict:
             return json.loads(path.read_text(encoding="utf-8"))
     return CalibrationConfig(
         arena=[
-            0.01904761904761905,
-            0.13030746705710103,
-            0.9809523809523809,
-            0.7379209370424598,
+            0.068,
+            0.173,
+            0.931,
+            0.714,
         ],
         slots=[
             [0.23492063492063492, 0.8667642752562226, 0.3873015873015873, 0.9399707174231332],
@@ -171,7 +171,7 @@ class AdbController:
         await self.run("shell", "input", "tap", str(x), str(y))
 
     async def tap_pair(self, sx: int, sy: int, ax: int, ay: int) -> None:
-        await self.run("shell", f"input tap {sx} {sy} && sleep 0.04 && input tap {ax} {ay}")
+        await self.run("shell", f"input tap {sx} {sy} && sleep 0.10 && input tap {ax} {ay}", timeout=6)
 
     async def swipe(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int = 150) -> None:
         await self.run(
@@ -182,10 +182,9 @@ class AdbController:
 def map_position(position: Position, arena: list[float], width: int, height: int) -> tuple[int, int]:
     """Convert normalized [0..1] arena coordinates into screen pixel coordinates."""
     left, top, right, bottom = arena
-    return (
-        round((left + position.x * (right - left)) * (width - 1)),
-        round((top + position.y * (bottom - top)) * (height - 1)),
-    )
+    px = round((left + position.x * (right - left)) * (width - 1))
+    py = round((top + position.y * (bottom - top)) * (height - 1))
+    return max(0, min(width - 1, px)), max(0, min(height - 1, py))
 
 
 def slot_center(slot: int, slots: list[list[float]], width: int, height: int) -> tuple[int, int]:
@@ -260,7 +259,7 @@ class RealGameController:
                 return "unconfirmed", "Card selected, but placement was held because the match or controller changed."
             await self.adb.tap(ax, ay)
         sent_at = time()
-        deadline = monotonic() + 0.8
+        deadline = monotonic() + 2.2
         while self.live:
             self.state_changed.clear()
             after = self.latest_state

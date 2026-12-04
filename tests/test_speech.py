@@ -29,10 +29,18 @@ def test_adaptive_noise_gate_blocks_ambient_and_passes_speech():
 
 
 def test_domain_grammar_and_unk_filtering():
+    import json
+
     grammar = build_domain_grammar()
-    assert "valkyrie" in grammar
-    assert "left bridge" in grammar
-    assert "[unk]" in grammar
+    phrases = set(json.loads(grammar))
+    assert "valkyrie" in phrases
+    assert "skeleton army" in phrases
+    assert "dart goblin" in phrases
+    assert "left bridge" in phrases
+    assert "more left" in phrases
+    assert "e three" in phrases
+    assert "echo three" in phrases
+    assert "[unk]" in phrases
 
     text, conf = _vosk_result({
         "text": "[unk] valkyrie [unk] middle",
@@ -45,6 +53,46 @@ def test_domain_grammar_and_unk_filtering():
     })
     assert text == "valkyrie middle"
     assert conf == pytest.approx(0.85)
+
+
+def test_continuous_fast_finalization_waits_for_continuation_tails(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    partials = iter(["knight left", "knight left", "valkyrie e three", *(["valkyrie e three"] * 6)])
+    events = []
+
+    class FakeRecognizer:
+        def SetWords(self, _):
+            pass
+
+        def AcceptWaveform(self, _):
+            return False
+
+        def PartialResult(self):
+            return f'{{"partial": "{next(partials, "")}"}}'
+
+        def Reset(self):
+            pass
+
+    monkeypatch.setitem(sys.modules, "vosk", SimpleNamespace(KaldiRecognizer=lambda *_: FakeRecognizer()))
+    monkeypatch.setattr(VoskSpeech, "_get_model", lambda *_: object())
+
+    speech = VoskSpeech()
+    speech._ptt = False
+    recognize = speech._recognizer(None, 16000, lambda *args: events.append(args))
+
+    # Ambiguous tail ("left" could become "left bridge") must not finalize prematurely
+    recognize(b"\x01\x00" * 160)
+    recognize(b"\x01\x00" * 160)
+    assert all(not ev[1] for ev in events)
+
+    # Complete command ("valkyrie e three") emits partial then finalizes after 5 stable chunks
+    for _ in range(6):
+        recognize(b"\x01\x00" * 160)
+    finals = [ev for ev in events if ev[1]]
+    assert len(finals) == 1
+    assert finals[0][0] == "valkyrie e three"
 
 
 def test_find_vosk_model_returns_none_when_missing(tmp_path, monkeypatch):
