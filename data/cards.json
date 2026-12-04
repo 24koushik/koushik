@@ -48,5 +48,100 @@
     "cost": 3,
     "type": "spell",
     "aliases": []
+  },
+  "Minions": {
+    "cost": 3,
+    "type": "troop",
+    "aliases": ["minion"]
+  },
+  "Musketeer": {
+    "cost": 4,
+    "type": "troop",
+    "aliases": ["musky"]
+  },
+  "Hog Rider": {
+    "cost": 4,
+    "type": "troop",
+    "aliases": ["hog"]
+  },
+  "Baby Dragon": {
+    "cost": 4,
+    "type": "troop",
+    "aliases": ["baby drag"]
+  },
+  "Skeleton Army": {
+    "cost": 3,
+    "type": "troop",
+    "aliases": ["skarmy"]
+  },
+  "Goblin Barrel": {
+    "cost": 3,
+    "type": "spell",
+    "aliases": ["barrel"]
+  },
+  "Zap": {
+    "cost": 2,
+    "type": "spell",
+    "aliases": []
+  },
+  "The Log": {
+    "cost": 2,
+    "type": "spell",
+    "aliases": ["log"]
+  },
+  "Skeletons": {
+    "cost": 1,
+    "type": "troop",
+    "aliases": ["larries"]
+  },
+  "Bomber": {
+    "cost": 2,
+    "type": "troop",
+    "aliases": []
+  },
+  "Goblin Cage": {
+    "cost": 4,
+    "type": "building",
+    "aliases": ["cage"]
+  },
+  "Wizard": {
+    "cost": 5,
+    "type": "troop",
+    "aliases": []
+  },
+  "Witch": {
+    "cost": 5,
+    "type": "troop",
+    "aliases": []
+  },
+  "Prince": {
+    "cost": 5,
+    "type": "troop",
+    "aliases": []
+  },
+  "P.E.K.K.A": {
+    "cost": 7,
+    "type": "troop",
+    "aliases": ["pekka", "big pekka"]
+  },
+  "Balloon": {
+    "cost": 5,
+    "type": "troop",
+    "aliases": ["loon"]
+  },
+  "Mega Knight": {
+    "cost": 7,
+    "type": "troop",
+    "aliases": ["mk"]
+  },
+  "Bats": {
+    "cost": 2,
+    "type": "troop",
+    "aliases": []
+  },
+  "Rocket": {
+    "cost": 6,
+    "type": "spell",
+    "aliases": []
   }
 }

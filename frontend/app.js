@@ -1,11 +1,19 @@
 const byId = id => document.getElementById(id);
 const ms = value => value == null ? "—" : value.toFixed(1) + " ms";
 let latestEvent = 0;
+let latestData = null;
+let selectedPhone = null;
+let calibrationFrame = null;
+let dragStart = null;
+let pendingBounds = null;
+let currentDeviceMessage = "";
+let deviceActionError = "";
+let previewRetryAt = 0;
 
-async function post(path, body) {
+async function api(method, path, body) {
   const response = await fetch("/api/" + path, {
-    method: "POST",
-    headers: {"Content-Type": "application/json"},
+    method,
+    headers: body === undefined ? undefined : {"Content-Type": "application/json"},
     body: body === undefined ? undefined : JSON.stringify(body)
   });
   const data = await response.json();
@@ -13,12 +21,15 @@ async function post(path, body) {
   return data;
 }
 
-function handle(action) {
+const post = (path, body) => api("POST", path, body);
+const del = path => api("DELETE", path);
+
+function handle(action, errorTarget = "error") {
   return async event => {
     event.preventDefault();
-    byId("error").textContent = "";
+    byId(errorTarget).textContent = "";
     try { await action(); }
-    catch (error) { byId("error").textContent = error.message; }
+    catch (error) { byId(errorTarget).textContent = error.message; }
   };
 }
 
@@ -35,8 +46,7 @@ for (const [id, path] of Object.entries({
   stop: "emergency-stop",
   resume: "resume",
   clear: "queue/clear",
-  mute: "listening/stop",
-  disconnect: "controller/disconnect"
+  mute: "listening/stop"
 })) {
   byId(id).onclick = handle(() => post(path));
 }
@@ -47,27 +57,264 @@ byId("simulation").onsubmit = handle(() => post("simulation", {
   connected: byId("connected").checked,
   elixir: Number(byId("set-elixir").value)
 }));
-byId("controller").onsubmit = handle(() => post("controller/connect", {
-  serial: byId("device").value,
-  mode: byId("target-mode").value
-}));
+
+byId("expand-screen").onclick = () => {
+  const main = document.querySelector("main");
+  const expanded = main.classList.toggle("expanded-screen");
+  byId("expand-screen").textContent = expanded ? "Compact" : "Expand";
+  if (latestData) renderMarkers(latestData);
+};
+
+byId("debug-feed").onchange = () => {
+  delete byId("capture").dataset.frame;
+  if (latestData) render(latestData);
+};
+
+byId("show-phone-markers").onchange = () => {
+  if (latestData) renderMarkers(latestData);
+};
+
+byId("controller").onsubmit = handle(async () => {
+  const serial = byId("device").value;
+  deviceActionError = "";
+  byId("devices-status").textContent = "Connecting to phone…";
+  try {
+    const state = await post("controller/connect", {serial, mode: byId("target-mode").value});
+    selectedPhone = serial;
+    clearCalibrationFrame();
+    render(state);
+  } catch (error) {
+    deviceActionError = error.message;
+    byId("devices-status").textContent = deviceActionError;
+  }
+});
+
+byId("target-mode").onchange = async () => {
+  if (!latestData || latestData.mode === "Simulation") return;
+  const requested = byId("target-mode").value;
+  deviceActionError = "";
+  try {
+    const state = await post("mode", {mode: requested});
+    render(state);
+  } catch (error) {
+    byId("target-mode").value = latestData.mode;
+    deviceActionError = error.message;
+    byId("devices-status").textContent = deviceActionError;
+  }
+};
+
+byId("adb-connect-form").onsubmit = async event => {
+  event.preventDefault();
+  const address = byId("adb-address").value.trim();
+  if (!address) return;
+  deviceActionError = "";
+  byId("devices-status").textContent = `Connecting ADB to ${address}…`;
+  try {
+    const res = await post("devices/connect", {address});
+    await refreshDevices();
+    if (res.message) byId("devices-status").textContent = res.message;
+  } catch (error) {
+    deviceActionError = error.message;
+    byId("devices-status").textContent = deviceActionError;
+  }
+};
+
+byId("disconnect").onclick = handle(async () => {
+  const state = await post("controller/disconnect");
+  selectedPhone = null;
+  deviceActionError = "";
+  clearCalibrationFrame();
+  render(state);
+});
 
 async function refreshDevices() {
+  deviceActionError = "";
   const response = await fetch("/api/devices");
   if (!response.ok) throw new Error("Could not list devices.");
   const {adb, adb_issue, microphones} = await response.json();
+  const selection = byId("device").value || selectedPhone;
+  const ready = adb.filter(device => device.status === "device");
   byId("device").replaceChildren(
     new Option("Select device", ""),
-    ...adb.filter(d => d.status === "device").map(d => new Option(d.serial, d.serial))
+    ...ready.map(device => new Option(device.model ? `${device.model} (${device.serial})` : device.serial, device.serial))
   );
+  if (ready.some(device => device.serial === selection)) byId("device").value = selection;
+  else if (ready.length === 1) byId("device").value = ready[0].serial;
+  const microphone = byId("mic").value;
   byId("mic").replaceChildren(
     new Option("Default microphone", ""),
     ...microphones.map(d => new Option(d.name, d.id))
   );
-  byId("devices-status").textContent = adb_issue || (adb.length ? `${adb.length} ADB device(s) detected.` : "No ADB devices connected.");
+  if ([...byId("mic").options].some(option => option.value === microphone)) byId("mic").value = microphone;
+  currentDeviceMessage = adb_issue || (ready.length ? "Device ready. Choose Dry Run and click Connect phone."
+    : adb.some(device => device.status === "unauthorized") ? "Unlock the phone and tap Allow USB debugging."
+    : "Connect a phone over USB or enter an emulator address (127.0.0.1:5555).");
+  byId("devices-status").textContent = currentDeviceMessage;
 }
 byId("refresh").onclick = handle(refreshDevices);
 refreshDevices().catch(error => { byId("devices-status").textContent = error.message; });
+
+function clearCalibrationFrame() {
+  calibrationFrame = pendingBounds = dragStart = null;
+  byId("calibration-controls").hidden = true;
+  byId("close-frame").hidden = true;
+  byId("selection-box").hidden = true;
+  byId("calibration-overlays").replaceChildren();
+  byId("save-region").disabled = true;
+  byId("calibration-status").textContent = "";
+}
+
+function drawCalibrationOverlays() {
+  const container = byId("calibration-overlays");
+  if (!container || calibrationFrame == null || !latestData?.calibration) return;
+  const cal = latestData.calibration;
+  const boxes = [
+    ["Arena", cal.arena, "arena"],
+    ...cal.slots.map((slot, index) => [`S${index + 1}`, slot, "slot"]),
+    ["Elixir", cal.elixir, "elixir"],
+  ];
+  if (latestData.battle_reference) {
+    boxes.push(["HUD", latestData.battle_reference, "battle"]);
+  }
+  container.replaceChildren(...boxes.map(([label, bounds, cls]) => {
+    const [l, t, r, b] = bounds;
+    const div = item("div", "", `cal-box ${cls}`);
+    Object.assign(div.style, {
+      left: l * 100 + "%",
+      top: t * 100 + "%",
+      width: (r - l) * 100 + "%",
+      height: (b - t) * 100 + "%",
+    });
+    div.append(item("span", label));
+    return div;
+  }));
+}
+
+byId("freeze-frame").onclick = handle(async () => {
+  const {frame} = await post("controller/calibration-frame");
+  clearCalibrationFrame();
+  calibrationFrame = frame;
+  byId("frozen-frame").src = "/api/controller/calibration-frame/" + frame;
+  byId("calibration-controls").hidden = false;
+  byId("close-frame").hidden = false;
+  drawCalibrationOverlays();
+  byId("calibration-status").textContent = "Frame frozen. Drag a region, sample elixir color, or teach a card.";
+}, "calibration-status");
+
+byId("close-frame").onclick = () => clearCalibrationFrame();
+
+byId("reset-calibration").onclick = handle(async () => {
+  if (!confirm("Reset arena, card slots, and elixir regions to defaults?")) return;
+  const saved = await post("calibration/reset");
+  if (latestData) latestData.calibration = saved;
+  drawCalibrationOverlays();
+  byId("calibration-status").textContent = "Calibration reset to defaults.";
+}, "calibration-status");
+
+const frozenImage = byId("frozen-frame");
+function point(event) {
+  const rect = frozenImage.getBoundingClientRect();
+  const clamp = number => Math.min(1, Math.max(0, number));
+  return [clamp((event.clientX - rect.left) / rect.width), clamp((event.clientY - rect.top) / rect.height)];
+}
+
+byId("calibration-region").onchange = () => {
+  pendingBounds = null;
+  byId("selection-box").hidden = true;
+  byId("save-region").disabled = true;
+  const mode = byId("calibration-region").value;
+  byId("save-region").hidden = mode === "elixir-color";
+  byId("calibration-status").textContent = mode === "elixir-color"
+    ? "Click directly inside a bright filled purple segment of the elixir bar."
+    : mode === "card-row"
+      ? "Drag one box tightly around all 4 playable cards to auto-split Slots 1–4."
+      : "";
+};
+
+frozenImage.onpointerdown = event => {
+  if (!frozenImage.naturalWidth) return;
+  if (byId("calibration-region").value === "elixir-color") {
+    const [x, y] = point(event);
+    byId("calibration-status").textContent = "Sampling elixir color…";
+    post("controller/sample-elixir", {frame: calibrationFrame, x, y})
+      .then(saved => {
+        if (latestData) latestData.calibration = saved;
+        byId("calibration-status").textContent = "Elixir fill color calibrated.";
+      })
+      .catch(error => {
+        byId("calibration-status").textContent = error.message;
+      });
+    return;
+  }
+  dragStart = point(event);
+  frozenImage.setPointerCapture(event.pointerId);
+};
+
+frozenImage.onpointermove = event => {
+  if (!dragStart) return;
+  const [x, y] = point(event);
+  const [startX, startY] = dragStart;
+  const l = Math.min(startX, x), t = Math.min(startY, y);
+  const r = Math.max(startX, x), b = Math.max(startY, y);
+  pendingBounds = [l, t, r, b];
+  const box = byId("selection-box");
+  Object.assign(box.style, {left: l * 100 + "%", top: t * 100 + "%",
+    width: (r - l) * 100 + "%", height: (b - t) * 100 + "%"});
+  box.hidden = false;
+};
+
+frozenImage.onpointerup = () => {
+  if (!dragStart) return;
+  dragStart = null;
+  if (pendingBounds && (pendingBounds[2] - pendingBounds[0] < 0.015 || pendingBounds[3] - pendingBounds[1] < 0.01)) {
+    pendingBounds = null;
+    byId("selection-box").hidden = true;
+  }
+  byId("save-region").disabled = !pendingBounds;
+};
+frozenImage.onpointercancel = () => { dragStart = null; };
+
+byId("save-region").onclick = handle(async () => {
+  const region = byId("calibration-region").value;
+  if (region === "battle") {
+    await post("controller/teach", {frame: calibrationFrame, bounds: pendingBounds});
+    if (latestData) latestData.battle_reference = pendingBounds;
+  } else {
+    const response = await fetch("/api/calibration");
+    if (!response.ok) throw new Error("Could not load calibration.");
+    const config = await response.json();
+    if (region === "card-row") {
+      const [l, t, r, b] = pendingBounds;
+      const width = r - l;
+      const slotW = width * 0.22;
+      const stride = (width - slotW) / 3;
+      config.slots = [0, 1, 2, 3].map(i => [l + i * stride, t, l + i * stride + slotW, b]);
+    } else if (region.startsWith("slot-")) {
+      config.slots[Number(region.slice(5)) - 1] = pendingBounds;
+    } else {
+      config[region] = pendingBounds;
+    }
+    const saved = await post("calibration", config);
+    if (latestData) latestData.calibration = saved;
+  }
+  drawCalibrationOverlays();
+  const label = byId("calibration-region").selectedOptions[0].textContent.replace(/^Drag:\s*/, "");
+  byId("calibration-status").textContent = `${label} saved.`;
+  pendingBounds = null;
+  byId("selection-box").hidden = true;
+  byId("save-region").disabled = true;
+}, "calibration-status");
+
+byId("teach-card").onsubmit = handle(async () => {
+  const card = byId("teach-name").value;
+  await post("controller/teach", {frame: calibrationFrame, slot: Number(byId("teach-slot").value), card});
+  byId("calibration-status").textContent = `${card} saved from slot ${byId("teach-slot").value}.`;
+}, "calibration-status");
+
+fetch("/api/cards").then(response => response.json()).then(cards => {
+  byId("teach-name").replaceChildren(new Option("Choose a card", ""),
+    ...Object.keys(cards).sort().map(card => new Option(card, card)));
+}).catch(error => { byId("calibration-status").textContent = error.message; });
 
 function item(tag, text, style) {
   const node = document.createElement(tag);
@@ -82,15 +329,121 @@ function metricBox(label, value) {
   return box;
 }
 
+function imageBoxRect(img, container) {
+  const cw = container.clientWidth;
+  const ch = container.clientHeight;
+  const nw = img.naturalWidth || 1080;
+  const nh = img.naturalHeight || 2340;
+  if (!cw || !ch) return {left: 0, top: 0, width: cw, height: ch};
+  const scale = Math.min(cw / nw, ch / nh);
+  const width = nw * scale;
+  const height = nh * scale;
+  return {left: (cw - width) / 2, top: (ch - height) / 2, width, height};
+}
+
+function renderMarkers(data) {
+  const phoneMode = data.mode !== "Simulation";
+  const markersEl = byId("markers");
+  if (phoneMode && (!byId("show-phone-markers").checked || !data.frame_available || !data.calibration?.arena)) {
+    markersEl.replaceChildren();
+    return;
+  }
+  const rows = data.history
+    .filter(row => row.status === "simulated" || row.status === "success" || row.status === "input_sent")
+    .slice(0, 5)
+    .reverse();
+
+  if (!phoneMode) {
+    markersEl.replaceChildren(...rows.map(row => {
+      const marker = item("div", `${row.card} (${row.position.zone})`, "marker");
+      marker.style.left = row.position.x * 100 + "%";
+      marker.style.top = row.position.y * 100 + "%";
+      return marker;
+    }));
+    return;
+  }
+
+  const arena = data.calibration.arena;
+  const rect = imageBoxRect(byId("capture"), byId("arena"));
+  markersEl.replaceChildren(...rows.map(row => {
+    const nx = arena[0] + row.position.x * (arena[2] - arena[0]);
+    const ny = arena[1] + row.position.y * (arena[3] - arena[1]);
+    const marker = item("div", `${row.card} (${row.position.zone})`, "marker");
+    marker.style.left = (rect.left + nx * rect.width) + "px";
+    marker.style.top = (rect.top + ny * rect.height) + "px";
+    return marker;
+  }));
+}
+
+function renderSetupStatus(data) {
+  const cal = data.calibration;
+  const taughtCount = Object.keys(data.taught_cards || {}).length;
+  const checks = [
+    ["Arena", Boolean(cal?.arena)],
+    ["4 Slots", cal?.slots?.length === 4],
+    ["Elixir", Boolean(cal?.elixir)],
+    ["Battle HUD", Boolean(data.battle_reference)],
+    [`Cards (${taughtCount})`, taughtCount > 0],
+  ];
+  byId("calibration-checklist").replaceChildren(...checks.map(([label, ready]) =>
+    item("span", (ready ? "✓ " : "○ ") + label, "check-chip" + (ready ? " ready" : ""))
+  ));
+
+  const entries = Object.entries(data.taught_cards || {}).sort((a, b) => a[0].localeCompare(b[0]));
+  byId("taught-cards").replaceChildren(...entries.map(([name, count]) => {
+    const chip = item("span", `${name} (${count})`, "card-chip");
+    const remove = item("button", "×");
+    remove.type = "button";
+    remove.title = `Delete templates for ${name}`;
+    remove.disabled = data.mode === "Live";
+    remove.onclick = async () => {
+      try {
+        await del("controller/teach/card/" + encodeURIComponent(name));
+        byId("calibration-status").textContent = `Removed templates for ${name}.`;
+      } catch (error) {
+        byId("calibration-status").textContent = error.message;
+      }
+    };
+    chip.append(remove);
+    return chip;
+  }));
+}
+
 function render(data) {
+  latestData = data;
   const {state, history, metrics} = data;
+  const phoneMode = data.mode !== "Simulation";
+  byId("feed-heading").firstChild.nodeValue = phoneMode ? "Phone Screen " : "Arena ";
   byId("mode").textContent = data.mode === "Simulation" ? "SIMULATION (Mock Arena)" : data.mode;
-  byId("mode-badge").textContent = data.mode;
+  const badge = byId("mode-badge");
+  badge.textContent = data.mode;
+  badge.classList.toggle("live", data.mode === "Live");
+
   byId("status").textContent =
     (state.connected ? "Connected" : "Disconnected") +
     " · " + (data.listening ? "Mic Listening" : "Mic Off") +
     (data.stopped ? " · EMERGENCY STOPPED" : "");
   byId("state-updated").textContent = "Updated " + new Date(state.timestamp * 1000).toLocaleTimeString();
+
+  const pill = byId("stream-pill");
+  pill.hidden = !phoneMode;
+  if (phoneMode) {
+    const fpsText = data.capture_fps ? ` · ${data.capture_fps} fps` : "";
+    const srcText = data.capture_source || "Connecting";
+    pill.textContent = (state.match_active ? "Battle Detected · " : "") + srcText + fpsText;
+    pill.classList.toggle("battle", state.match_active);
+  }
+
+  byId("feed-toggles").hidden = !phoneMode;
+  byId("simulation-section").hidden = phoneMode;
+
+  if (phoneMode && document.activeElement !== byId("target-mode")) {
+    byId("target-mode").value = data.mode;
+  }
+
+  byId("listen").disabled = data.listening;
+  byId("mute").disabled = !data.listening;
+  byId("mic-level").value = data.listening ? (data.mic_level || 0) : 0;
 
   byId("amount").textContent = state.elixir.toFixed(1) + " / 10";
   byId("elixir").value = state.elixir;
@@ -104,24 +457,52 @@ function render(data) {
   }));
 
   const camera = byId("capture");
-  camera.hidden = data.mode === "Simulation" || !data.frame_id;
-  if (!camera.hidden && camera.dataset.frame !== String(data.frame_id)) {
-    camera.dataset.frame = data.frame_id;
-    camera.src = "/api/frame?debug=1&v=" + data.frame_id;
+  camera.hidden = !phoneMode || !data.frame_available;
+  byId("arena").classList.toggle("phone-mode", phoneMode);
+  const placeholder = byId("feed-placeholder");
+  placeholder.hidden = !phoneMode || data.frame_available;
+  if (!placeholder.hidden) {
+    placeholder.textContent = data.controller_error
+      ? `Waiting for phone (${data.controller_error})…`
+      : "Waiting for the phone screen…";
   }
 
-  byId("markers").replaceChildren(
-    ...history
-      .filter(row => (row.status === "simulated" || row.status === "success" || row.status === "input_sent"))
-      .slice(0, 5)
-      .reverse()
-      .map(row => {
-        const marker = item("div", `${row.card} (${row.position.zone})`, "marker");
-        marker.style.left = row.position.x * 100 + "%";
-        marker.style.top = row.position.y * 100 + "%";
-        return marker;
-      })
-  );
+  if (camera.hidden) {
+    camera.removeAttribute("src");
+    delete camera.dataset.frame;
+  } else {
+    const debug = Number(byId("debug-feed").checked);
+    const continuous = data.preview_video;
+    const frameKey = continuous ? `video-${debug}` : `${data.frame_id}-${debug}`;
+    if (camera.dataset.frame !== frameKey && Date.now() >= previewRetryAt) {
+      camera.dataset.frame = frameKey;
+      camera.src = continuous ? `/api/preview?debug=${debug}` : `/api/frame?debug=${debug}&v=${frameKey}`;
+    }
+  }
+
+  selectedPhone = data.device_serial;
+  const deviceLabel = data.device_model || [...byId("device").options].find(option => option.value === selectedPhone)?.text;
+  byId("phone-badge").textContent = phoneMode
+    ? (state.connected ? (deviceLabel || "Phone connected") : "Waiting for phone") : "No phone connected";
+  const feed = data.capture_source === "USB video" ? "Continuous USB video" : "USB snapshots";
+  byId("devices-status").textContent = deviceActionError || (data.controller_error
+    ? "Reconnecting to phone · " + data.controller_error : "") || (phoneMode
+    ? (data.frame_available ? (!data.vision_available ? "Phone screen live · install hardware support for calibration" :
+      state.match_active ? feed + " · battle detected" :
+      feed + " · battle reference needed or out of battle") : "Waiting for a phone frame…")
+    : currentDeviceMessage);
+
+  const gateHint = byId("live-gate-hint");
+  gateHint.hidden = data.live_input_enabled;
+  if (!data.live_input_enabled) {
+    gateHint.textContent = "Safe mode: Live taps locked (set ALLOW_LIVE_INPUT=1 before start.bat to enable Live mode).";
+  }
+
+  byId("freeze-frame").disabled = data.mode !== "Dry Run" || !data.frame_available || !data.vision_available;
+  byId("reset-calibration").disabled = data.mode === "Live";
+
+  renderMarkers(data);
+  renderSetupStatus(data);
 
   const pending = data.pending.map(row => row.card);
   byId("pending").textContent =
@@ -149,8 +530,6 @@ function render(data) {
     metricBox("Capture FPS", data.capture_fps == null ? "—" : data.capture_fps + " fps")
   );
 
-  if (data.controller_error) byId("devices-status").textContent = data.controller_error;
-
   for (const event of data.events) {
     if (event.sequence <= latestEvent) continue;
     if (event.type === "transcription") {
@@ -161,6 +540,19 @@ function render(data) {
     latestEvent = event.sequence;
   }
 }
+
+byId("capture").onload = () => {
+  if (latestData) renderMarkers(latestData);
+};
+
+byId("capture").onerror = () => {
+  delete byId("capture").dataset.frame;
+  previewRetryAt = Date.now() + 750;
+};
+
+window.addEventListener("resize", () => {
+  if (latestData) renderMarkers(latestData);
+});
 
 function connect() {
   latestEvent = 0;

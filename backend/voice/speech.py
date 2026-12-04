@@ -1,7 +1,9 @@
 import asyncio
 import json
+import math
 import queue
 import threading
+from array import array
 from pathlib import Path
 from time import monotonic
 from typing import Protocol
@@ -10,7 +12,7 @@ from typing import Protocol
 class SpeechEngine(Protocol):
     """Replaceable interface for local speech recognition engines."""
 
-    def listen(self, model_path, device, on_event, on_error) -> None: ...
+    def listen(self, model_path, device, on_event, on_error, grammar=None, on_level=None) -> None: ...
     def stop(self) -> None: ...
     def transcribe(self, audio: bytes, sample_rate: int = 16000) -> tuple[str, float | None]: ...
 
@@ -60,7 +62,7 @@ class VoskSpeech:
         confidence = sum(word["conf"] for word in words) / len(words) if words else None
         return text, confidence
 
-    def listen(self, model_path, device, on_event, on_error) -> None:
+    def listen(self, model_path, device, on_event, on_error, grammar=None, on_level=None) -> None:
         import sounddevice as sd
         import vosk
 
@@ -72,12 +74,17 @@ class VoskSpeech:
             device = int(device)
         sample_rate = int(sd.query_devices(device, "input")["default_samplerate"])
         loop = asyncio.get_running_loop()
-        audio_q: queue.Queue[bytes] = queue.Queue(maxsize=20)
+        audio_q: queue.Queue[tuple[bytes, float]] = queue.Queue(maxsize=20)
         self.shutdown.clear()
 
         def callback(indata, frames, timing, status):
+            if status.input_overflow:
+                self.shutdown.set()
+                loop.call_soon_threadsafe(on_error, "Microphone input dropped audio. Restart listening.")
+                return
             try:
-                audio_q.put_nowait(bytes(indata))
+                captured = monotonic() + timing.inputBufferAdcTime - timing.currentTime
+                audio_q.put_nowait((bytes(indata), captured))
             except queue.Full:
                 self.shutdown.set()
                 loop.call_soon_threadsafe(on_error, "Microphone processing could not keep up.")
@@ -85,23 +92,34 @@ class VoskSpeech:
         def run():
             try:
                 model = self._get_model(str(model_path))
-                recognizer = vosk.KaldiRecognizer(model, sample_rate)
+                args = (json.dumps(grammar),) if grammar else ()
+                recognizer = vosk.KaldiRecognizer(model, sample_rate, *args)
                 recognizer.SetWords(True)
                 previous = ""
+                origin = None
+                last_level_at = 0.0
                 with sd.RawInputStream(
                     device=device,
                     samplerate=sample_rate,
-                    blocksize=1600,
+                    blocksize=sample_rate // 20,
                     channels=1,
                     dtype="int16",
                     callback=callback,
                 ):
                     while not self.shutdown.is_set():
                         try:
-                            chunk = audio_q.get(timeout=0.2)
+                            chunk, captured = audio_q.get(timeout=0.2)
                         except queue.Empty:
                             continue
                         start = monotonic()
+                        if on_level is not None and start - last_level_at >= 0.1:
+                            samples = array("h", chunk)
+                            rms = math.sqrt(sum(v * v for v in samples) / max(1, len(samples)))
+                            level = min(100, round(rms / 65))
+                            loop.call_soon_threadsafe(on_level, level)
+                            last_level_at = start
+                        if origin is None:
+                            origin = captured
                         final = recognizer.AcceptWaveform(chunk)
                         result = json.loads(
                             recognizer.Result() if final else recognizer.PartialResult()
@@ -118,17 +136,24 @@ class VoskSpeech:
                             final
                             and confidence is not None
                             and confidence >= self.min_confidence
+                            and "[unk]" not in text
+                            and (not grammar or all(word["conf"] >= 0.6 for word in words))
                         )
+                        now = monotonic()
+                        elapsed = now - min(now, origin + words[-1]["end"]) if final and words else now - start
                         loop.call_soon_threadsafe(
                             on_event,
                             text,
                             final,
                             accepted,
                             confidence,
-                            (monotonic() - start) * 1000,
+                            elapsed * 1000,
                         )
             except Exception as error:
                 loop.call_soon_threadsafe(on_error, str(error))
+            finally:
+                if on_level is not None:
+                    loop.call_soon_threadsafe(on_level, 0)
 
         self.thread = threading.Thread(target=run, daemon=True)
         self.thread.start()

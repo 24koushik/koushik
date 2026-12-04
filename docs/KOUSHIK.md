@@ -2,6 +2,14 @@
 
 **Owned files:** `backend/controller/adb.py`, `data/calibration.json`, `data/arena_config.json`
 
+## Shared handover for the Samsung demo
+
+- Use the checkout on `feature/controller-koushik`. Keep the tracked calibration and arena defaults for the emulator. The Samsung calibration is in `data/calibration.local.json`. Its cropped reference frame is `assets/screenshots/match.png`, with local card templates under `assets/cards/`.
+- The reference frame shows Arrows, Giant, Archers, and Minions in slots 1–4, with 10 elixir. Crop the same card-art area when adding new template examples. Keep the static battle HUD reference separate from card templates.
+- The dashboard owns the selected phone's video session and restores it in Dry Run. Use the same ADB client and server when checking the physical device from another terminal or agent. If ADB reports different client and server versions, coordinate which agent is running hardware tests before restarting it.
+- Gemini's detection overlay, template management and emulator address controls are compatible with the continuous preview. Held preview frames retain their original capture timestamps so a stalled phone feed cannot pass live input validation.
+- The Samsung's Dry Run for “play giant middle” calculated slot 2 at `(538, 2113)` and the arena target at `(539, 1229)` on its 1080 × 2340 display. Validate new coordinates in Dry Run first. Enable Live only in the authorized Training Camp or friendly test environment.
+
 ## 1. Connecting the Emulator to ADB
 1. Enable **ADB Debugging** in your Android emulator (BlueStacks / LDPlayer / MEmu / Nox).
 2. Ensure `adb.exe` (Android platform-tools) is in your Windows `PATH`.

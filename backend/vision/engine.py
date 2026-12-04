@@ -44,6 +44,28 @@ class VisionEngine:
             raise ValueError("Calibration region is empty for this frame.")
         return region
 
+    def template_counts(self) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for name, _ in self.templates:
+            counts[name] = counts.get(name, 0) + 1
+        return counts
+
+    def delete_templates(self, card_name: str) -> int:
+        if card_name not in CARDS:
+            raise ValueError(f"Unknown card: {card_name}")
+        card_dir = self.template_root / card_name
+        removed = 0
+        if card_dir.exists():
+            for path in card_dir.glob("*.png"):
+                path.unlink()
+                removed += 1
+            try:
+                card_dir.rmdir()
+            except OSError:
+                pass
+        self.reload_templates()
+        return removed
+
     def register_template(self, frame, slot_index: int, card_name: str, filename: str = "template.png") -> Path:
         """Crop a hand slot from a gameplay frame and save it as a card template."""
         if card_name not in CARDS:
@@ -63,7 +85,14 @@ class VisionEngine:
         state, _ = self.analyze_with_debug(frame, match_active=match_active, draw=False)
         return state
 
-    def analyze_with_debug(self, frame, *, match_active: bool = True, draw: bool = True):
+    def analyze_with_debug(
+        self,
+        frame,
+        *,
+        match_active: bool = True,
+        draw: bool = True,
+        battle_bounds: list[float] | None = None,
+    ):
         import numpy as np
 
         cv = self.cv
@@ -79,6 +108,21 @@ class VisionEngine:
                 (round(ar * width), round(ab * height)),
                 (255, 220, 0),
                 2,
+            )
+
+        if draw and battle_bounds:
+            bl, bt, br, bb = battle_bounds
+            bx1, by1, bx2, by2 = round(bl * width), round(bt * height), round(br * width), round(bb * height)
+            bcolor = (240, 210, 60) if match_active else (100, 140, 255)
+            cv.rectangle(debug_img, (bx1, by1), (bx2, by2), bcolor, 2)
+            cv.putText(
+                debug_img,
+                "HUD: Battle" if match_active else "HUD: Idle",
+                (bx1, max(16, by1 - 6)),
+                cv.FONT_HERSHEY_SIMPLEX,
+                0.45,
+                bcolor,
+                1,
             )
 
         for index, bounds in enumerate(self.config["slots"], 1):
@@ -113,8 +157,11 @@ class VisionEngine:
         lower, upper = self.config.get("elixir_hsv", [[125, 90, 90], [179, 255, 255]])
         columns = (cv.inRange(hsv, np.array(lower), np.array(upper)) > 0).mean(axis=0) >= 0.35
         coverage = [float(segment.mean()) for segment in np.array_split(columns, 10) if segment.size]
-        filled = sum(value >= 0.65 for value in coverage)
+        filled = next((i for i, value in enumerate(coverage) if value < 0.65), len(coverage))
+        stray = any(value >= 0.65 for value in coverage[filled:])
         confidence = sum(value >= 0.65 or value <= 0.20 for value in coverage) / 10.0
+        if stray:
+            confidence = min(confidence, 0.5)
         self.elixir_history.append(filled)
 
         if draw:
