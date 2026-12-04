@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>AutoClashRoyale · Voice-to-Action Controller</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>AutoClashRoyale <span class="badge" id="mode-badge">Simulation</span></h1>
+      <p id="status">Connecting...</p>
+    </div>
+    <div class="actions">
+      <button id="resume">Resume</button>
+      <button id="stop" class="danger">Emergency Stop</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="arena-panel">
+      <div class="section-title">
+        <h2>Live Arena <span id="mode" class="sub-label">Simulation</span></h2>
+        <span id="state-updated" class="muted"></span>
+      </div>
+      <div id="arena" aria-label="Arena with deployment markers">
+        <div class="tower enemy left-t" title="Enemy Left Princess Tower"></div>
+        <div class="tower enemy right-t" title="Enemy Right Princess Tower"></div>
+        <div class="river"><i></i><i></i></div>
+        <div class="tower own left-t" title="Own Left Princess Tower"></div>
+        <div class="tower own right-t" title="Own Right Princess Tower"></div>
+        <div class="tower own king-t" title="Own King Tower"></div>
+        <img id="capture" alt="Latest emulator screenshot" hidden>
+        <div id="markers"></div>
+      </div>
+      <div id="hand"></div>
+      <div class="elixir">
+        <label for="elixir">Elixir <span id="amount">0.0 / 10</span></label>
+        <meter id="elixir" min="0" max="10" value="0"></meter>
+      </div>
+    </section>
+
+    <div class="stack">
+      <section>
+        <h2>Voice &amp; Command Input</h2>
+        <form id="command">
+          <label for="text">Type a natural-language command</label>
+          <div class="actions">
+            <input id="text" maxlength="500" placeholder="Valkyrie middle, then Fireball right bridge" required>
+            <button type="submit">Send</button>
+          </div>
+        </form>
+        <div class="presets">
+          <button type="button" class="preset" data-cmd="Drop Valkyrie in the middle">Valkyrie middle</button>
+          <button type="button" class="preset" data-cmd="Fireball the right tower">Fireball right tower</button>
+          <button type="button" class="preset" data-cmd="Valkyrie middle, then Fireball right bridge">Chain x2</button>
+          <button type="button" class="preset" data-cmd="Cancel the next command">Cancel next</button>
+        </div>
+        <div class="actions">
+          <select id="mic" aria-label="Microphone"><option value="">Default microphone</option></select>
+          <button id="listen" type="button">Start listening</button>
+          <button id="mute" type="button">Stop listening</button>
+        </div>
+        <p id="transcript" aria-live="polite" class="muted"></p>
+        <p id="error" role="alert"></p>
+      </section>
+
+      <section>
+        <div class="section-title">
+          <h2>Action Queue</h2>
+          <button id="clear" type="button">Clear pending</button>
+        </div>
+        <p id="pending" class="muted">Queue empty</p>
+        <ol id="history"></ol>
+      </section>
+
+      <section>
+        <h2>Measured Latency &amp; Performance</h2>
+        <div id="metrics-grid" class="metrics-grid"></div>
+      </section>
+
+      <section>
+        <h2>Simulation Controls</h2>
+        <form id="simulation" class="actions">
+          <label><input type="checkbox" id="active" checked> Match active</label>
+          <label><input type="checkbox" id="connected" checked> Connected</label>
+          <label>Elixir <input id="set-elixir" type="number" min="0" max="10" step="1" value="8" required></label>
+          <button type="submit">Apply</button>
+        </form>
+      </section>
+
+      <section>
+        <h2>Emulator &amp; ADB Controller</h2>
+        <form id="controller" class="actions">
+          <select id="device" aria-label="ADB device"><option value="">Select device</option></select>
+          <select id="target-mode" aria-label="Controller mode">
+            <option value="Dry Run">Dry Run</option>
+            <option value="Live">Live</option>
+          </select>
+          <button type="submit">Connect</button>
+          <button type="button" id="disconnect">Simulation</button>
+          <button type="button" id="refresh">Refresh</button>
+        </form>
+        <p id="devices-status" class="muted"></p>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

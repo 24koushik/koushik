@@ -1,0 +1,52 @@
+{
+  "Valkyrie": {
+    "cost": 4,
+    "type": "troop",
+    "aliases": [
+      "valk"
+    ]
+  },
+  "Fireball": {
+    "cost": 4,
+    "type": "spell",
+    "aliases": [
+      "fire ball"
+    ]
+  },
+  "Knight": {
+    "cost": 3,
+    "type": "troop",
+    "aliases": [
+      "night"
+    ]
+  },
+  "Archers": {
+    "cost": 3,
+    "type": "troop",
+    "aliases": []
+  },
+  "Mini P.E.K.K.A": {
+    "cost": 4,
+    "type": "troop",
+    "aliases": [
+      "mini pekka"
+    ]
+  },
+  "Cannon": {
+    "cost": 3,
+    "type": "building",
+    "aliases": [
+      "canon"
+    ]
+  },
+  "Giant": {
+    "cost": 5,
+    "type": "troop",
+    "aliases": []
+  },
+  "Arrows": {
+    "cost": 3,
+    "type": "spell",
+    "aliases": []
+  }
+}

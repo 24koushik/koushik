@@ -1,0 +1,57 @@
+import pytest
+
+from backend.voice.parser import CONTROL, normalize, parse
+
+
+def test_single_commands():
+    cases = [
+        ("Drop Valkyrie in the middle.", "Valkyrie", "middle"),
+        ("Knight on the left bridge.", "Knight", "left bridge"),
+        ("Fireball the right tower.", "Fireball", "right tower"),
+        ("Put Archers behind my king tower.", "Archers", "behind my king tower"),
+        ("Deploy Mini P.E.K.K.A on the right.", "Mini P.E.K.K.A", "right"),
+        ("Place a Cannon in the center.", "Cannon", "center"),
+    ]
+    for text, expected_card, expected_zone in cases:
+        cmds = parse(text)
+        assert len(cmds) == 1
+        assert cmds[0].card == expected_card
+        assert cmds[0].position.zone == expected_zone
+        assert 0 <= cmds[0].position.x <= 1
+        assert 0 <= cmds[0].position.y <= 1
+
+
+def test_aliases_and_fuzzy_matching():
+    assert parse("valk middle")[0].card == "Valkyrie"
+    assert parse("mini pekka left bridge")[0].card == "Mini P.E.K.K.A"
+    assert parse("canon defensive center")[0].card == "Cannon"
+    assert parse("night left")[0].card == "Knight"
+
+
+def test_chained_commands():
+    cmds = parse("Drop Valkyrie in the middle, then Fireball the right bridge.")
+    assert len(cmds) == 2
+    assert cmds[0].card == "Valkyrie"
+    assert cmds[0].position.zone == "middle"
+    assert cmds[1].card == "Fireball"
+    assert cmds[1].position.zone == "right bridge"
+
+    cmds2 = parse("Drop Knight left and Archers right.")
+    assert len(cmds2) == 2
+    assert (cmds2[0].card, cmds2[0].position.zone) == ("Knight", "left")
+    assert (cmds2[1].card, cmds2[1].position.zone) == ("Archers", "right")
+
+
+def test_rejects_unknown_and_missing_zone():
+    with pytest.raises(ValueError, match="Unrecognized or ambiguous"):
+        parse("Drop MegaSuperDragon in the middle")
+    with pytest.raises(ValueError, match="supported placement"):
+        parse("Drop Valkyrie somewhere")
+    with pytest.raises(ValueError, match="supported placement"):
+        parse("in the middle")
+
+
+def test_control_phrases():
+    assert CONTROL[normalize("Cancel the next command.")] == "cancel"
+    assert CONTROL[normalize("Stop listening.")] == "stop"
+    assert CONTROL[normalize("Clear the queue.")] == "clear"
