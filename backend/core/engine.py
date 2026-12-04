@@ -58,6 +58,7 @@ class Engine:
         self.sequence = 0
         self.worker: asyncio.Task | None = None
         self.current: Command | None = None
+        self.wait_deadline: float | None = None
         self.stopped = False
         self.stop_listening = lambda: None
         self.announce = lambda message: None
@@ -87,7 +88,12 @@ class Engine:
 
     def emit(self, kind: str, **data) -> None:
         self.sequence += 1
-        self.events.append({"sequence": self.sequence, "type": kind, **data})
+        self.events.append({"sequence": self.sequence, "type": kind, "timestamp": time(), **data})
+
+    def wait_remaining_s(self) -> float | None:
+        if self.wait_deadline is None or self.current is None:
+            return None
+        return round(max(0.0, self.wait_deadline - monotonic()), 1)
 
     def submit(
         self,
@@ -139,7 +145,9 @@ class Engine:
 
     def emergency(self) -> None:
         self.stopped = True
+        self.wait_deadline = None
         self.clear()
+        self.emit("emergency_stop", message="Emergency stop activated.")
         if self.worker and not self.worker.done():
             self.worker.cancel()
             self.worker = None
@@ -162,7 +170,11 @@ class Engine:
             execution_latency_ms=execution,
             total_latency_ms=(monotonic() - start) * 1000,
         )
-        self.history.appendleft({**result.model_dump(), "position": command.position.model_dump()})
+        self.history.appendleft({
+            **result.model_dump(),
+            "position": command.position.model_dump(),
+            "completed_at": time(),
+        })
         self.emit("result", result=result.model_dump())
 
     async def run(self) -> None:
@@ -175,10 +187,13 @@ class Engine:
                 while not self.stopped:
                     try:
                         slot = validate(command, self.game.state())
+                        self.wait_deadline = None
                         break
                     except InsufficientElixirError:
                         if not self.wait_for_elixir or monotonic() >= deadline:
+                            self.wait_deadline = None
                             raise
+                        self.wait_deadline = deadline
                         await asyncio.sleep(0.25)
                 if self.stopped or slot is None:
                     self.record(command, start, "cancelled", "Emergency stop.")
@@ -211,6 +226,7 @@ class Engine:
                 self.record(command, start, "cancelled", "Emergency stop.")
                 raise
             finally:
+                self.wait_deadline = None
                 self.current = None
 
     @staticmethod

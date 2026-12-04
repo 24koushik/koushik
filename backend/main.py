@@ -78,6 +78,8 @@ async def _vision_loop(app: FastAPI, controller: RealGameController | None = Non
     sequence = 0
     last_tick = last_analysis = 0.0
     fps = 0.0
+    last_vision_sig = None
+    last_error_sig = None
     try:
         while engine.game is controller:
             try:
@@ -173,12 +175,26 @@ async def _vision_loop(app: FastAPI, controller: RealGameController | None = Non
                 engine.capture_ms = 0.0 if static_frame else round(((time.time() if video_frame else captured_at) - frame_time) * 1000, 1)
                 engine.capture_source = source
                 engine.controller_error = None
+                last_error_sig = None
+                sig = (source, bool(state and state.match_active), state.connected if state else True)
+                if sig != last_vision_sig:
+                    last_vision_sig = sig
+                    engine.emit(
+                        "vision",
+                        source=source,
+                        match_active=bool(state and state.match_active),
+                        connected=bool(state and state.connected),
+                    )
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                engine.controller_error = str(exc)
+                err_msg = str(exc)
+                engine.controller_error = err_msg
                 engine.capture_source = None
                 engine.capture_fps = None
+                if err_msg != last_error_sig:
+                    last_error_sig = err_msg
+                    engine.emit("vision_error", message=err_msg)
                 controller.publish(controller.state().model_copy(update={"connected": False, "match_active": False}))
                 await asyncio.sleep(0.75)
             if not video_frame:
@@ -377,6 +393,11 @@ def snapshot() -> dict:
         "battle_reference": app.state.phone_setup.reference["bounds"] if app.state.phone_setup.reference else None,
         "taught_cards": app.state.vision.template_counts() if app.state.vision else {},
         "mic_level": engine.mic_level,
+        "speech_engine": "Faster-Whisper" if app.state.voice_model_env == "FASTER_WHISPER_MODEL" else "Vosk",
+        "tts_enabled": bool(app.state.announcer.enabled),
+        "wait_remaining_s": engine.wait_remaining_s(),
+        "wait_timeout_s": engine.wait_timeout_s,
+        "adb_installed": app.state.adb.is_installed(),
         "vision_ms": engine.vision_ms,
         "capture_ms": engine.capture_ms,
         "capture_fps": engine.capture_fps,
@@ -709,6 +730,7 @@ async def stop():
 @app.post("/api/resume")
 async def resume():
     app.state.engine.stopped = False
+    app.state.engine.emit("resumed", message="Controller resumed.")
     return snapshot()
 
 

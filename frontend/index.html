@@ -3,98 +3,335 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>AutoClashRoyale · Voice-to-Action Controller</title>
+  <title>AutoClashRoyale · Voice-to-Action Control Desk</title>
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" defer></script>
 </head>
 <body>
-  <header>
-    <div>
-      <h1>AutoClashRoyale <span class="badge" id="mode-badge">Simulation</span></h1>
-      <p id="status">Connecting...</p>
+  <header class="topbar" id="topbar">
+    <div class="top-left">
+      <div class="brand-row">
+        <h1>AutoClashRoyale</h1>
+        <span class="badge" id="mode-badge">Simulation</span>
+      </div>
+      <div id="status" class="status-line" aria-live="polite">
+        <span class="status-chip" id="chip-phone">
+          <span class="dot" id="dot-phone" aria-hidden="true"></span>
+          <span id="status-phone">Simulation</span>
+        </span>
+        <span class="status-chip" id="chip-vision">
+          <span class="dot" id="dot-vision" aria-hidden="true"></span>
+          <span id="status-vision">Arena Ready</span>
+        </span>
+        <span class="status-chip" id="chip-mic">
+          <span class="dot" id="dot-mic" aria-hidden="true"></span>
+          <span id="status-mic">Mic Ready</span>
+        </span>
+      </div>
     </div>
-    <div class="actions">
-      <button id="quick-live-toggle" type="button" hidden>Go Live (Enable Taps)</button>
-      <button id="resume">Resume</button>
-      <button id="stop" class="danger">Emergency Stop</button>
+
+    <div class="top-center">
+      <div class="mode-switcher" role="group" aria-label="Operating mode">
+        <button type="button" class="seg-btn active" data-mode="Simulation">Simulation</button>
+        <button type="button" class="seg-btn" data-mode="Dry Run">Dry Run</button>
+        <button type="button" class="seg-btn seg-live" data-mode="Live">Live</button>
+      </div>
+      <span id="live-gate-pill" class="gate-pill" hidden title="Live gate status"></span>
+    </div>
+
+    <div class="top-right">
+      <span id="stop-banner-label" class="stop-banner-label" hidden>EMERGENCY STOP ACTIVE</span>
+      <button id="resume" type="button" class="resume-btn" hidden>Resume</button>
+      <button id="stop" type="button" class="stop-btn" aria-label="Emergency stop (Escape)">
+        <span aria-hidden="true">■</span> STOP <kbd class="kbd-inline">Esc</kbd>
+      </button>
     </div>
   </header>
 
-  <main>
-    <section class="arena-panel">
-      <div class="section-title">
-        <h2 id="feed-heading">Live Arena <span id="mode" class="sub-label">Simulation</span></h2>
-        <div class="screen-toolbar">
-          <span id="stream-pill" class="stream-pill" hidden></span>
-          <button type="button" id="mouse-mode" class="mini-btn" hidden>Mouse: Deploy</button>
-          <button type="button" id="toggle-grid" class="mini-btn">Grid: On</button>
-          <button id="expand-screen" type="button" class="mini-btn">Expand</button>
-          <span id="state-updated" class="muted"></span>
+  <main id="workspace-main">
+    <!-- LEFT COLUMN: LARGER BATTLEFIELD CANVAS + HAND + ELIXIR -->
+    <section class="arena-panel" aria-label="Arena and hand controls">
+      <div class="arena-header">
+        <div class="arena-title-group">
+          <h2 id="feed-heading">Arena</h2>
+          <span id="mode" class="sub-label mono">Simulation</span>
+          <span id="stream-pill" class="stream-pill mono">Mock · Ready</span>
+        </div>
+        <div class="arena-tools" role="toolbar" aria-label="Feed view controls">
+          <div class="mini-seg" id="feed-source-switch" hidden>
+            <button type="button" id="view-mirror-btn" class="mini-seg-btn active" aria-pressed="true">Phone Mirror</button>
+            <button type="button" id="view-arena-btn" class="mini-seg-btn" aria-pressed="false">Simulated</button>
+          </div>
+          <div class="mini-seg" id="mouse-mode-switch" hidden>
+            <button type="button" id="mouse-deploy-btn" class="mini-seg-btn active" aria-pressed="true" title="Click or hover + here to deploy selected card">Deploy</button>
+            <button type="button" id="mouse-touch-btn" class="mini-seg-btn" aria-pressed="false" title="Click or drag directly on phone screen">Touch</button>
+          </div>
+          <button type="button" id="toggle-grid" class="mini-btn active" aria-pressed="true" aria-label="Toggle A1 to H6 arena grid overlay">Grid</button>
+          <button type="button" id="expand-screen" class="mini-btn" aria-pressed="false" aria-label="Expand arena view">Expand</button>
         </div>
       </div>
-      <div id="arena" aria-label="Arena with deployment markers">
+
+      <!-- BATTLE / OUT-OF-BATTLE NON-BLOCKING STATUS STRIP -->
+      <div id="battle-strip" class="battle-strip" hidden>
+        <span id="battle-strip-text"></span>
+        <button type="button" id="battle-strip-action" class="link-btn">Open Setup</button>
+      </div>
+
+      <div id="arena" aria-label="Arena surface with deployment grid and markers">
         <div class="tower enemy left-t" title="Enemy Left Princess Tower"></div>
         <div class="tower enemy right-t" title="Enemy Right Princess Tower"></div>
         <div class="river"><i></i><i></i></div>
         <div class="tower own left-t" title="Own Left Princess Tower"></div>
         <div class="tower own right-t" title="Own Right Princess Tower"></div>
         <div class="tower own king-t" title="Own King Tower"></div>
+
         <img id="capture" alt="Live Android phone screen" hidden>
-        <p id="feed-placeholder" hidden>Waiting for the phone screen…</p>
+
+        <!-- DISTINCT UNAVAILABLE / CONNECTING / DISCONNECTED FEED STATE -->
+        <div id="feed-state-card" class="feed-state-card" hidden>
+          <span class="state-kicker mono" id="feed-state-kicker">OFFLINE</span>
+          <h3 id="feed-state-title">Phone Disconnected</h3>
+          <p id="feed-state-reason" class="muted">Select an ADB device or switch back to Simulation.</p>
+          <div class="actions">
+            <button type="button" id="feed-switch-sim" class="primary-btn">Switch to Simulation</button>
+            <button type="button" id="feed-open-setup" class="secondary">Open Phone Setup</button>
+          </div>
+        </div>
+
         <div id="arena-grid"></div>
+        <div id="grid-flash" hidden></div>
         <div id="markers"></div>
         <div id="deploy-pointer" hidden><i></i><span></span></div>
         <div id="touch-ripple" hidden></div>
+        <div id="hover-target-hud" class="hover-target-hud mono" hidden></div>
       </div>
-      <div class="screen-meta-row">
-        <span id="pointer-readout" class="muted">Click a card below, then click the grid or say “&lt;card&gt; E3” / “&lt;card&gt; here”.</span>
-      </div>
-      <div class="feed-toggles" id="feed-toggles" hidden>
-        <label class="muted"><input type="checkbox" id="debug-feed"> Show detection overlay</label>
-        <label class="muted"><input type="checkbox" id="show-phone-markers" checked> Show tap targets</label>
-      </div>
-      <div id="hand"></div>
+
+      <!-- DOCKED 4-SLOT HAND -->
+      <div id="hand" aria-label="Active hand cards (hotkeys 1 to 4)"></div>
+
+      <!-- DOCKED 0-10 SEGMENTED ELIXIR BAR -->
       <div class="elixir">
-        <label for="elixir">Elixir <span id="amount">0.0 / 10</span></label>
-        <meter id="elixir" min="0" max="10" value="0"></meter>
+        <div class="elixir-head">
+          <div class="elixir-title-group">
+            <label for="elixir">Elixir</label>
+            <span id="elixir-state-tag" class="elixir-state-tag" hidden>Unavailable</span>
+          </div>
+          <span id="amount" class="elixir-value mono">0.0 / 10</span>
+        </div>
+        <div class="elixir-track">
+          <meter id="elixir" min="0" max="10" value="0" hidden></meter>
+          <div class="elixir-bar" id="elixir-bar" role="progressbar" aria-valuemin="0" aria-valuemax="10" aria-valuenow="0">
+            <div class="elixir-fill" id="elixir-fill"></div>
+            <div class="elixir-ticks" aria-hidden="true">
+              <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+            </div>
+          </div>
+          <div class="elixir-pips mono" aria-hidden="true">
+            <span>1</span><span>2</span><span>3</span><span>4</span><span>5</span>
+            <span>6</span><span>7</span><span>8</span><span>9</span><span>10</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="arena-meta-footer">
+        <div class="legend" aria-label="Arena marker legend">
+          <span><i class="leg-dot own"></i>Own deploy</span>
+          <span><i class="leg-dot enemy"></i>Enemy</span>
+          <span><i class="leg-dot ptr"></i>Target</span>
+          <span><i class="leg-dot tap"></i>Touch</span>
+        </div>
+        <div class="arena-footer-right">
+          <div class="feed-toggles" id="feed-toggles" hidden>
+            <label class="toggle-pill"><input type="checkbox" id="debug-feed"> Vision boxes</label>
+            <label class="toggle-pill"><input type="checkbox" id="show-phone-markers" checked> Markers</label>
+          </div>
+          <span id="pointer-readout" class="pointer-pill mono">—</span>
+        </div>
       </div>
     </section>
 
-    <div class="stack">
-      <section>
-        <div class="section-title">
-          <h2>Android Phone / Emulator</h2>
-          <span id="phone-badge" class="sub-label">No phone connected</span>
-        </div>
-        <form id="controller" class="actions">
-          <select id="device" aria-label="Android device" required><option value="">Select device</option></select>
-          <select id="target-mode" aria-label="Controller mode">
-            <option value="Dry Run">Dry Run</option>
-            <option value="Live">Live</option>
-          </select>
-          <button type="submit">Connect phone</button>
-          <button type="button" id="disconnect">Disconnect</button>
-          <button type="button" id="refresh">Refresh</button>
-        </form>
-        <form id="adb-connect-form" class="actions adb-connect-row">
-          <input id="adb-address" placeholder="127.0.0.1:5555 (Emulator / Wireless ADB)" aria-label="Emulator or wireless ADB address">
-          <button type="submit" class="secondary">ADB Connect</button>
-        </form>
-        <p id="devices-status" class="muted"></p>
-        <p id="live-gate-hint" class="muted" hidden></p>
-        <details id="phone-setup">
-          <summary>Calibrate phone and teach cards</summary>
-          <p class="muted">Open an active battle screen, connect in Dry Run, then freeze a frame to verify or calibrate regions.</p>
-          <div id="calibration-checklist" class="checklist"></div>
-          <div class="actions">
-            <button id="freeze-frame" type="button">Freeze phone frame</button>
-            <button id="close-frame" type="button" class="secondary" hidden>Close frame</button>
-            <button id="reset-calibration" type="button" class="secondary">Reset defaults</button>
+    <!-- RIGHT RAIL: COMPACT PLAY / SETUP / TELEMETRY TABS -->
+    <div class="workspace-col">
+      <nav class="tab-bar" role="tablist" aria-label="Controller sections">
+        <button type="button" class="tab-btn active" data-tab="play" role="tab" aria-selected="true">Play</button>
+        <button type="button" class="tab-btn" data-tab="phone" role="tab" aria-selected="false">
+          Phone &amp; Setup <span id="tab-phone-dot" class="tab-dot" aria-hidden="true"></span>
+        </button>
+        <button type="button" class="tab-btn" data-tab="metrics" role="tab" aria-selected="false">Metrics &amp; Logs</button>
+      </nav>
+
+      <!-- TAB 1: PLAY -->
+      <div class="tab-panel" data-panel="play" role="tabpanel">
+        <section class="play-command-card">
+          <form id="command" class="composer-form">
+            <div class="composer-label-row">
+              <label for="text" class="composer-label">Voice &amp; Command Composer</label>
+              <span class="shortcut-inline muted"><kbd>Enter</kbd> send · <kbd>1–4</kbd> card</span>
+            </div>
+            <div class="command-bar">
+              <input id="text" maxlength="500" placeholder="Valkyrie E3, then Fireball B5" autocomplete="off" required>
+              <button type="submit" class="primary-btn send-btn">Send</button>
+            </div>
+          </form>
+
+          <!-- VOICE BAR + SETTINGS POPOVER -->
+          <div class="voice-controls-row">
+            <button type="button" id="ptt" class="voice-btn" aria-label="Hold to talk (or hold Space)">
+              <span class="voice-dot" aria-hidden="true"></span>
+              Hold to Talk
+              <kbd class="kbd-inline">Space</kbd>
+            </button>
+            <button type="button" id="listen-toggle" class="voice-btn" aria-pressed="false" aria-label="Toggle continuous microphone listening">
+              Continuous: Off
+            </button>
+            <button type="button" id="audio-settings-btn" class="icon-btn" title="Microphone, speech engine &amp; voice settings" aria-label="Microphone and speech settings" aria-expanded="false">
+              ⚙ Mic
+            </button>
           </div>
-          <div id="calibration-controls" hidden>
+
+          <div id="audio-settings-pop" class="settings-drawer" hidden>
+            <div class="settings-grid">
+              <label class="field-stack">
+                <span class="field-caption">Microphone device</span>
+                <select id="mic" aria-label="Microphone"><option value="">Default microphone</option></select>
+              </label>
+              <div class="field-stack">
+                <span class="field-caption">Speech engine</span>
+                <span id="speech-engine-value" class="mono engine-pill">Vosk (offline)</span>
+              </div>
+            </div>
+            <div class="settings-footer">
+              <label class="toggle-pill"><input type="checkbox" id="tts-toggle"> Spoken TTS confirmations</label>
+              <button id="mute" type="button" class="mini-btn" disabled>Mute Mic</button>
+            </div>
+          </div>
+
+          <!-- MIC LEVEL + LIVE TRANSCRIPT + LIFECYCLE -->
+          <div class="voice-telemetry-box">
+            <div class="mic-meter-row">
+              <span class="muted small-label">Mic level</span>
+              <progress id="mic-level" max="100" value="0"></progress>
+              <span id="mic-level-val" class="mono muted small-label">0%</span>
+            </div>
+            <div class="transcript-row">
+              <div class="transcript-main">
+                <span class="muted small-label">Heard</span>
+                <span id="transcript" class="transcript-text" aria-live="polite">—</span>
+                <span id="asr-conf-pill" class="asr-conf-pill mono" hidden></span>
+              </div>
+              <span id="lifecycle-chip" class="lifecycle-chip">Idle</span>
+            </div>
+            <p id="error" role="alert"></p>
+          </div>
+
+          <!-- RECENT & SAVED MACROS -->
+          <div class="presets-wrap">
+            <div class="presets-head">
+              <span class="muted small-label">Recent &amp; Saved Macros</span>
+              <div class="presets-head-actions">
+                <button type="button" id="toggle-macro-editor" class="mini-btn" aria-expanded="false">Edit Macros</button>
+                <button type="button" class="mini-btn danger-subtle" data-cmd="Cancel the next command" id="cancel-next-btn">Cancel Next</button>
+              </div>
+            </div>
+            <div class="presets" id="presets-row"></div>
+            <div class="presets macros-chips" id="macros-row"></div>
+
+            <!-- LOCAL MACRO EDITOR WITH LIVE TIMED-STEPS PREVIEW -->
+            <div id="macro-editor" class="macro-editor" hidden>
+              <form id="macro-form" class="macro-form">
+                <div class="macro-inputs">
+                  <input id="macro-name" placeholder="Macro name (e.g. hog push)" aria-label="Macro name" required>
+                  <input id="macro-expansion" placeholder="Knight left bridge, then Archers behind king tower" aria-label="Macro commands" required>
+                </div>
+                <div class="macro-preview-box">
+                  <span class="muted small-label">Timed steps preview:</span>
+                  <ol id="macro-steps-preview" class="macro-steps-preview"></ol>
+                </div>
+                <div class="actions">
+                  <button type="submit" class="primary-btn">Save Macro</button>
+                  <button type="button" id="macro-cancel-edit" class="secondary">Close</button>
+                  <span id="macro-status" class="muted"></span>
+                </div>
+              </form>
+              <ul id="macro-list" class="macro-list"></ul>
+            </div>
+          </div>
+        </section>
+
+        <!-- ACTIVE QUEUE + COLLAPSIBLE HISTORY -->
+        <section id="queue-card" class="queue-card collapsed">
+          <div class="section-title queue-header">
+            <div class="queue-summary-left">
+              <h2>Action Queue</h2>
+              <span id="pending" class="muted mono">empty</span>
+            </div>
             <div class="actions">
-              <label>Calibration tool
-                <select id="calibration-region">
+              <button id="toggle-history" type="button" class="mini-btn" aria-expanded="false">History (0)</button>
+              <button id="clear" type="button" class="mini-btn" hidden>Clear Queue</button>
+            </div>
+          </div>
+          <ul id="active-queue-list" class="active-queue-list" hidden></ul>
+          <ol id="history" hidden></ol>
+        </section>
+      </div>
+
+      <!-- TAB 2: PHONE & SETUP -->
+      <div class="tab-panel" data-panel="phone" role="tabpanel" hidden>
+        <section id="simulation-section">
+          <div class="section-title">
+            <h2>Simulation Controls</h2>
+            <span class="muted">Active in Simulation mode</span>
+          </div>
+          <form id="simulation" class="actions">
+            <label class="toggle-pill"><input type="checkbox" id="active" checked> Match active</label>
+            <label class="toggle-pill"><input type="checkbox" id="connected" checked> Connected</label>
+            <label class="elixir-input">Elixir <input id="set-elixir" type="number" min="0" max="10" step="1" value="8" required></label>
+            <button type="submit" class="primary-btn">Apply</button>
+          </form>
+        </section>
+
+        <section id="phone-stepper-section">
+          <div class="stepper-bar" id="setup-stepper" role="navigation" aria-label="Phone setup steps">
+            <button type="button" class="step-pill" id="step-1" data-step="step-connect"><span class="mono">1</span> Connect</button>
+            <button type="button" class="step-pill" id="step-2" data-step="step-calibrate"><span class="mono">2</span> Calibrate</button>
+            <button type="button" class="step-pill" id="step-3" data-step="step-teach"><span class="mono">3</span> Teach Cards</button>
+            <button type="button" class="step-pill" id="step-4" data-step="step-verify"><span class="mono">4</span> Verify</button>
+          </div>
+
+          <!-- STEP 1: CONNECT -->
+          <div class="step-block" id="step-connect">
+            <div class="section-title">
+              <h3>1 · Connect Device</h3>
+              <span id="phone-badge" class="sub-label mono">No phone connected</span>
+            </div>
+            <form id="controller" class="actions">
+              <select id="device" aria-label="Android device" required><option value="">Select USB / ADB device</option></select>
+              <button type="submit" class="primary-btn">Connect (Dry Run)</button>
+              <button type="button" id="disconnect" class="secondary">Disconnect</button>
+              <button type="button" id="refresh" class="secondary">Refresh</button>
+            </form>
+            <form id="adb-connect-form" class="actions adb-connect-row">
+              <input id="adb-address" placeholder="Wireless / Emulator IP:Port (e.g. 192.168.1.40:5555 or 127.0.0.1:5555)" aria-label="Wireless or emulator ADB address">
+              <button type="submit" class="secondary">ADB Connect</button>
+            </form>
+            <p id="devices-status" class="muted"></p>
+            <p id="live-gate-hint" class="gate-hint" hidden></p>
+          </div>
+
+          <!-- STEP 2: CALIBRATE -->
+          <div class="step-block" id="step-calibrate">
+            <div class="section-title">
+              <h3>2 · Calibrate Regions &amp; Battle HUD</h3>
+              <div class="actions">
+                <button id="freeze-frame" type="button" class="primary-btn">Freeze frame</button>
+                <button id="close-frame" type="button" class="secondary" hidden>Close</button>
+                <button id="reset-calibration" type="button" class="mini-btn">Reset defaults</button>
+              </div>
+            </div>
+            <div id="calibration-checklist" class="checklist"></div>
+            <div id="calibration-controls" hidden>
+              <div class="actions cal-toolbar">
+                <select id="calibration-region" aria-label="Calibration tool">
                   <option value="arena">Drag: Playable arena</option>
                   <option value="card-row">Drag: Card row (auto-split 4 slots)</option>
                   <option value="slot-1">Drag: Hand slot 1</option>
@@ -102,100 +339,101 @@
                   <option value="slot-3">Drag: Hand slot 3</option>
                   <option value="slot-4">Drag: Hand slot 4</option>
                   <option value="elixir">Drag: Full elixir track</option>
-                  <option value="elixir-color">Click: Sample filled elixir color</option>
+                  <option value="elixir-color">Click: Sample filled elixir color (HSV)</option>
                   <option value="battle">Drag: Static battle HUD detail</option>
                 </select>
-              </label>
-              <button id="save-region" type="button" disabled>Save region</button>
+                <button id="save-region" type="button" class="primary-btn" disabled>Save region</button>
+              </div>
+              <div id="calibration-image">
+                <img id="frozen-frame" alt="Frozen phone screen for calibration" draggable="false">
+                <div id="calibration-overlays"></div>
+                <div id="selection-box" hidden></div>
+              </div>
             </div>
-            <div id="calibration-image">
-              <img id="frozen-frame" alt="Frozen phone screen for calibration" draggable="false">
-              <div id="calibration-overlays"></div>
-              <div id="selection-box" hidden></div>
+            <p id="calibration-status" class="muted" aria-live="polite"></p>
+          </div>
+
+          <!-- STEP 3: TEACH CARDS -->
+          <div class="step-block" id="step-teach">
+            <div class="section-title">
+              <h3>3 · Teach Card Templates</h3>
+              <span id="taught-count-pill" class="muted mono">0 cards</span>
             </div>
+            <p class="muted step-help">Freeze a battle frame in Step 2, pick the slot and card name, and teach templates from your deck.</p>
             <form id="teach-card" class="actions">
               <select id="teach-slot" aria-label="Card slot">
                 <option value="1">Slot 1</option><option value="2">Slot 2</option>
                 <option value="3">Slot 3</option><option value="4">Slot 4</option>
               </select>
               <select id="teach-name" aria-label="Card to teach" required></select>
-              <button type="submit">Teach card from slot</button>
+              <button type="submit" id="teach-submit-btn" class="primary-btn" disabled>Teach card</button>
             </form>
+            <div id="taught-cards" class="taught-cards"></div>
           </div>
-          <div id="taught-cards" class="taught-cards"></div>
-          <p id="calibration-status" class="muted" aria-live="polite"></p>
-        </details>
-      </section>
 
-      <section>
-        <h2>Voice &amp; Command Input</h2>
-        <form id="command">
-          <label for="text">Type a natural-language command or macro</label>
-          <div class="actions">
-            <input id="text" maxlength="500" placeholder="Valkyrie E3, then Fireball B5" required>
-            <button type="submit">Send</button>
+          <!-- STEP 4: VERIFY -->
+          <div class="step-block" id="step-verify">
+            <div class="section-title">
+              <h3>4 · Verify Readiness</h3>
+              <button type="button" id="verify-dry-run" class="secondary">Test Dry Run</button>
+            </div>
+            <ul id="verify-checklist" class="verify-checklist"></ul>
+            <p id="verify-summary" class="muted">Connect a phone in Dry Run and open an active battle to verify hand, elixir, and HUD detection.</p>
           </div>
-        </form>
-        <div class="presets">
-          <button type="button" class="preset" data-cmd="Valkyrie E3">Valkyrie E3</button>
-          <button type="button" class="preset" data-cmd="Fireball B5">Fireball B5</button>
-          <button type="button" class="preset" data-cmd="Valkyrie E3, then Fireball B5">Chain x2</button>
-          <button type="button" class="preset" data-cmd="tank push">Macro: Tank Push</button>
-          <button type="button" class="preset" data-cmd="Cancel the next command">Cancel next</button>
-        </div>
-        <div class="actions">
-          <select id="mic" aria-label="Microphone"><option value="">Default microphone</option></select>
-          <button id="listen" type="button">Start listening</button>
-          <button id="ptt" type="button">Hold to Talk</button>
-          <button id="mute" type="button" disabled>Stop listening</button>
-          <label class="inline-check"><input type="checkbox" id="tts-toggle"> TTS</label>
-        </div>
-        <div class="mic-meter-row">
-          <span class="muted">Mic level</span>
-          <progress id="mic-level" max="100" value="0"></progress>
-        </div>
-        <p id="transcript" aria-live="polite" class="muted"></p>
-        <p id="error" role="alert"></p>
-      </section>
+        </section>
 
-      <section>
-        <div class="section-title">
-          <h2>Action Queue</h2>
-          <button id="clear" type="button">Clear pending</button>
-        </div>
-        <p id="pending" class="muted">Queue empty</p>
-        <ol id="history"></ol>
-      </section>
+        <section>
+          <details class="advanced-fold">
+            <summary><strong>Advanced · Calibration JSON Editor</strong></summary>
+            <div class="calib-wrap">
+              <label for="calib-json">Calibration JSON (<code class="mono">data/calibration.json</code>)</label>
+              <textarea id="calib-json" rows="7" class="mono"></textarea>
+              <div class="actions">
+                <button type="button" id="load-calib" class="secondary">Reload</button>
+                <button type="button" id="save-calib" class="primary-btn">Save Calibration</button>
+              </div>
+            </div>
+          </details>
+        </section>
+      </div>
 
-      <section>
-        <h2>Measured Latency &amp; Performance</h2>
-        <div id="metrics-grid" class="metrics-grid"></div>
-      </section>
+      <!-- TAB 3: METRICS & LOGS -->
+      <div class="tab-panel" data-panel="metrics" role="tabpanel" hidden>
+        <section>
+          <div class="section-title">
+            <h2>Live Telemetry</h2>
+            <span id="state-updated" class="muted mono timestamp">—</span>
+          </div>
+          <div id="metrics-hero" class="metrics-hero"></div>
+          <div id="metrics-grid" class="metrics-grid"></div>
+        </section>
 
-      <section id="simulation-section">
-        <h2>Simulation Controls</h2>
-        <form id="simulation" class="actions">
-          <label><input type="checkbox" id="active" checked> Match active</label>
-          <label><input type="checkbox" id="connected" checked> Connected</label>
-          <label>Elixir <input id="set-elixir" type="number" min="0" max="10" step="1" value="8" required></label>
-          <button type="submit">Apply</button>
-        </form>
-      </section>
-      <section>
-        <details>
-          <summary><strong>Calibration JSON &amp; Event Log</strong></summary>
-          <div class="calib-wrap">
-            <label for="calib-json">Calibration JSON (<code>data/calibration.json</code>)</label>
-            <textarea id="calib-json" rows="5"></textarea>
-            <div class="actions">
-              <button type="button" id="load-calib">Reload</button>
-              <button type="button" id="save-calib">Save Calibration</button>
+        <section>
+          <div class="section-title">
+            <h2>Timestamped Event Log</h2>
+            <div class="filter-pills" role="group" aria-label="Filter events">
+              <button type="button" class="mini-btn active" data-filter="all">All</button>
+              <button type="button" class="mini-btn" data-filter="commands">Commands</button>
+              <button type="button" class="mini-btn" data-filter="errors">Errors</button>
+              <button type="button" class="mini-btn" data-filter="vision">Vision</button>
             </div>
           </div>
           <ol id="event-log" class="event-log"></ol>
-        </details>
-      </section>
+        </section>
+      </div>
     </div>
   </main>
+
+  <!-- LIVE MODE PRE-FLIGHT CONFIRMATION DIALOG -->
+  <dialog id="live-dialog" class="live-dialog" aria-labelledby="live-dialog-title">
+    <h2 id="live-dialog-title">Arm Live Phone Input?</h2>
+    <p class="muted">Live mode dispatches real ADB touches to your connected phone. All prerequisites must pass before arming:</p>
+    <ul id="live-preflight-list" class="preflight-list"></ul>
+    <p id="live-dialog-error" class="error-inline"></p>
+    <div class="actions dialog-actions">
+      <button type="button" id="live-cancel" class="secondary">Cancel</button>
+      <button type="button" id="live-confirm" class="stop-btn">Enable Live Mode</button>
+    </div>
+  </dialog>
 </body>
 </html>
