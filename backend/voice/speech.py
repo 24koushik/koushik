@@ -123,17 +123,62 @@ class MicrophoneSpeech:
             self._audio.put_nowait(None)
 
 
+def build_domain_grammar() -> str:
+    """Build a JSON grammar string constraining Vosk to Clash Royale commands & [unk]."""
+    from backend.voice.macros import load_macros
+    from backend.voice.parser import CARDS, CONTROL, FILLER, RELATIVE_OFFSETS, ZONES, normalize
+
+    phrases: set[str] = {"then", "and", "my", "our", "enemy", "own", "[unk]"}
+    for name, details in CARDS.items():
+        for alias in [name, *details.get("aliases", [])]:
+            norm = normalize(alias)
+            if norm:
+                phrases.add(norm)
+                phrases.update(norm.split())
+    for zone in ZONES:
+        norm = normalize(zone)
+        if norm:
+            phrases.add(norm)
+            phrases.update(norm.split())
+    for rel in RELATIVE_OFFSETS:
+        norm = normalize(rel)
+        if norm:
+            phrases.add(norm)
+            phrases.update(norm.split())
+    for ctrl in CONTROL:
+        norm = normalize(ctrl)
+        if norm:
+            phrases.add(norm)
+            phrases.update(norm.split())
+    for macro in load_macros():
+        norm = normalize(macro)
+        if norm:
+            phrases.add(norm)
+            phrases.update(norm.split())
+    phrases.update(FILLER)
+    return json.dumps(sorted(phrases))
+
+
+def _clean_text(text: str) -> str:
+    return " ".join(tok for tok in text.split() if tok != "[unk]").strip()
+
+
 def _vosk_result(result: dict) -> tuple[str, float | None]:
-    words = result.get("result", [])
+    words = [w for w in result.get("result", []) if w.get("word") != "[unk]"]
     confidence = sum(word["conf"] for word in words) / len(words) if words else None
-    return result.get("text", ""), confidence
+    return _clean_text(result.get("text", "")), confidence
 
 
 class VoskSpeech(MicrophoneSpeech):
     """Default streaming speech engine."""
 
-    def __init__(self, min_confidence: float | None = None):
+    def __init__(self, min_confidence: float | None = None, use_grammar: bool | None = None):
         super().__init__(min_confidence)
+        self.use_grammar = (
+            os.getenv("VOICE_USE_GRAMMAR", "1") == "1"
+            if use_grammar is None
+            else use_grammar
+        )
         self._cached_model = None
         self._cached_model_path: str | None = None
 
@@ -151,6 +196,11 @@ class VoskSpeech(MicrophoneSpeech):
             self._cached_model_path = resolved
         return self._cached_model
 
+    def _make_recognizer(self, vosk_mod, model, sample_rate: int):
+        if self.use_grammar:
+            return vosk_mod.KaldiRecognizer(model, sample_rate, build_domain_grammar())
+        return vosk_mod.KaldiRecognizer(model, sample_rate)
+
     def transcribe(
         self, audio: bytes, sample_rate: int = 16000, model_path: str | None = None
     ) -> tuple[str, float | None]:
@@ -158,7 +208,7 @@ class VoskSpeech(MicrophoneSpeech):
         model = self._get_model(model_path)
         import vosk
 
-        recognizer = vosk.KaldiRecognizer(model, sample_rate)
+        recognizer = self._make_recognizer(vosk, model, sample_rate)
         recognizer.SetWords(True)
         recognizer.AcceptWaveform(audio)
         return _vosk_result(json.loads(recognizer.FinalResult()))
@@ -167,7 +217,7 @@ class VoskSpeech(MicrophoneSpeech):
         model = self._get_model(model_path)
         import vosk
 
-        recognizer = vosk.KaldiRecognizer(model, sample_rate)
+        recognizer = self._make_recognizer(vosk, model, sample_rate)
         recognizer.SetWords(True)
         buffered_words = []
         buffered_text = []
@@ -200,7 +250,7 @@ class VoskSpeech(MicrophoneSpeech):
                     emit(text, True, confidence, started)
                 previous = ""
                 return
-            text = json.loads(recognizer.PartialResult()).get("partial", "")
+            text = _clean_text(json.loads(recognizer.PartialResult()).get("partial", ""))
             if text and text != previous:
                 emit(text, False, None, started)
                 previous = text

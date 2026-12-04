@@ -1,6 +1,25 @@
 import pytest
 
-from backend.voice.speech import VoskSpeech, find_vosk_model
+from backend.voice.speech import VoskSpeech, _vosk_result, build_domain_grammar, find_vosk_model
+
+
+def test_domain_grammar_and_unk_filtering():
+    grammar = build_domain_grammar()
+    assert "valkyrie" in grammar
+    assert "left bridge" in grammar
+    assert "[unk]" in grammar
+
+    text, conf = _vosk_result({
+        "text": "[unk] valkyrie [unk] middle",
+        "result": [
+            {"word": "[unk]", "conf": 0.2},
+            {"word": "valkyrie", "conf": 0.9},
+            {"word": "[unk]", "conf": 0.1},
+            {"word": "middle", "conf": 0.8},
+        ],
+    })
+    assert text == "valkyrie middle"
+    assert conf == pytest.approx(0.85)
 
 
 def test_find_vosk_model_returns_none_when_missing(tmp_path, monkeypatch):
