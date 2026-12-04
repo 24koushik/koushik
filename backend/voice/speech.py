@@ -144,25 +144,24 @@ class MicrophoneSpeech:
 
 
 def build_domain_grammar() -> str:
-    """Build a JSON grammar string constraining Vosk to Clash Royale phrases & [unk]."""
+    """Build a focused, high-signal JSON grammar constraining Vosk to core Clash Royale commands."""
     from backend.voice.macros import load_macros
-    from backend.voice.parser import CARDS, CONTROL, RELATIVE_OFFSETS, ZONES, normalize
+    from backend.voice.parser import CONTROL, ZONES, normalize
 
+    core_cards = [
+        "valkyrie", "fireball", "knight", "archers", "mini pekka", "cannon", "giant", "arrows",
+        "hog rider", "minions", "musketeer", "baby dragon", "mega knight", "goblin barrel",
+        "skeletons", "zap", "the log", "wizard", "witch", "prince", "balloon", "pekka",
+        "valk", "night",
+    ]
     phrases: set[str] = {
-        "drop", "deploy", "place", "put", "play", "then", "and", "[unk]",
-        "here", "there", "pointer", "mouse", "cursor", "this spot", "at pointer", "at mouse",
+        "drop", "deploy", "place", "play", "then", "and", "[unk]",
+        "here", "there", "pointer", "mouse",
+        "be", "bee", "see", "sea", "dee", "ee", "ef", "gee", "aitch", "won", "tree",
+        *core_cards,
     }
-    for name, details in CARDS.items():
-        for alias in [name, *details.get("aliases", [])]:
-            norm = normalize(alias)
-            if norm:
-                phrases.add(norm)
     for zone in ZONES:
         norm = normalize(zone)
-        if norm:
-            phrases.add(norm)
-    for rel in RELATIVE_OFFSETS:
-        norm = normalize(rel)
         if norm:
             phrases.add(norm)
     for ctrl in CONTROL:
@@ -173,10 +172,10 @@ def build_domain_grammar() -> str:
         norm = normalize(macro)
         if norm:
             phrases.add(norm)
-    for row in "abcdefgh":
+    row_tokens = ("a", "b", "c", "d", "e", "f", "g", "h", "alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel")
+    for row in row_tokens:
         for num_word in ("one", "two", "three", "four", "five", "six"):
             phrases.add(f"{row} {num_word}")
-    phrases.update({"be", "bee", "see", "sea", "dee", "ee", "ef", "gee", "aitch", "won", "tree"})
     return json.dumps(sorted(phrases))
 
 

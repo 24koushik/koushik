@@ -100,6 +100,14 @@ ROW_WORDS = {
     "gee": "G",
     "h": "H",
     "aitch": "H",
+    "alpha": "A",
+    "bravo": "B",
+    "charlie": "C",
+    "delta": "D",
+    "echo": "E",
+    "foxtrot": "F",
+    "golf": "G",
+    "hotel": "H",
 }
 NUMBER_WORDS = {
     "one": "1",

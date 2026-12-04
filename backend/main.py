@@ -845,7 +845,8 @@ async def start_listening(body: Microphone):
             try:
                 engine.submit(text, from_voice=True, speech_latency_ms=latency)
             except ValueError as error:
-                engine.emit("voice_error", message=str(error))
+                if len(text.split()) >= 2:
+                    engine.emit("voice_error", message=str(error))
 
     try:
         model_path = os.getenv(app.state.voice_model_env)
