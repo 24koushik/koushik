@@ -60,6 +60,8 @@ class Engine:
         self.current: Command | None = None
         self.stopped = False
         self.stop_listening = lambda: None
+        self.announce = lambda message: None
+        self.previous_position: Position | None = None
 
         self._last_voice_text = ""
         self._last_voice_at = 0.0
@@ -99,11 +101,12 @@ class Engine:
             self._last_voice_at = now
 
         start = monotonic()
-        commands = parse(text)
+        commands = parse(text, self.previous_position)
         parse_ms = (monotonic() - start) * 1000
         self.parse_latencies.append(parse_ms)
         if len(self.pending) + len(commands) > 32:
             raise ValueError("The queue is full.")
+        self.previous_position = commands[-1].position
         self.emit("parsed", latency_ms=parse_ms, count=len(commands))
         self.pending.extend((command, start) for command in commands)
         if self.worker is None or self.worker.done():
@@ -156,15 +159,19 @@ class Engine:
                     try:
                         slot = validate(command, self.game.state())
                         break
-                    except InsufficientElixirError as err:
+                    except InsufficientElixirError:
                         if not self.wait_for_elixir or monotonic() >= deadline:
-                            raise ValueError(str(err)) from err
+                            raise
                         await asyncio.sleep(0.25)
                 if self.stopped or slot is None:
                     self.record(command, start, "cancelled", "Emergency stop.")
                     continue
                 execution = monotonic()
                 status, message = await self.game.deploy(slot, command.position)
+                if status in {"simulated", "success"}:
+                    self.announce(f"{command.card} deployed")
+                elif status == "input_sent":
+                    self.announce(f"{command.card} input sent")
                 self.record(
                     command,
                     start,
@@ -173,6 +180,9 @@ class Engine:
                     slot,
                     (monotonic() - execution) * 1000,
                 )
+            except InsufficientElixirError as error:
+                self.record(command, start, "rejected", str(error))
+                self.announce("Not enough elixir")
             except ValueError as error:
                 self.record(command, start, "rejected", str(error))
             except asyncio.CancelledError:

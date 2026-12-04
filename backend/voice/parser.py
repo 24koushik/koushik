@@ -1,10 +1,10 @@
 import json
-import re
 from difflib import SequenceMatcher
 from pathlib import Path
 from uuid import uuid4
 
 from backend.models import Command, Position
+from backend.voice.macros import CLAUSE_SEPARATOR, expand_macros, normalize
 
 DATA = Path(__file__).resolve().parents[2] / "data"
 CARDS = json.loads((DATA / "cards.json").read_text(encoding="utf-8"))
@@ -44,9 +44,16 @@ FILLER = {
 }
 
 
-def normalize(text: str) -> str:
-    """Normalize text by lowercasing, replacing hyphens, and stripping punctuation."""
-    return " ".join(re.sub(r"[^a-z0-9 ]", "", text.lower().replace("-", " ")).split())
+RELATIVE_OFFSETS = {
+    "little further left": (-0.10, 0.0),
+    "more left": (-0.10, 0.0),
+    "little further right": (0.10, 0.0),
+    "more right": (0.10, 0.0),
+    "bit higher": (0.0, -0.08),
+    "further up": (0.0, -0.08),
+    "bit lower": (0.0, 0.08),
+    "further back": (0.0, 0.08),
+}
 
 
 def match_card(spoken: str, min_score: float = 0.80, min_margin: float = 0.08) -> tuple[str, float]:
@@ -68,16 +75,16 @@ def match_card(spoken: str, min_score: float = 0.80, min_margin: float = 0.08) -
     return card, round(score, 4)
 
 
-def parse(text: str) -> list[Command]:
+def parse(text: str, previous_position: Position | None = None) -> list[Command]:
     """Parse natural-language deployment text into an ordered list of Command objects."""
     commands: list[Command] = []
-    for clause in re.split(r",\s*(?:then\b)?|\b(?:and then|then|and)\b", text, flags=re.I):
+    for clause in CLAUSE_SEPARATOR.split(expand_macros(text)):
         words = normalize(clause).split()
         if not words:
             continue
         cleaned = " ".join(word for word in words if word not in FILLER)
         zone = next(
-            (name for name in sorted(ZONES, key=len, reverse=True) if cleaned.endswith(" " + name)),
+            (name for name in sorted(ZONES.keys() | RELATIVE_OFFSETS.keys(), key=len, reverse=True) if cleaned.endswith(" " + name)),
             None,
         )
         if zone is None:
@@ -86,12 +93,21 @@ def parse(text: str) -> list[Command]:
         if not spoken:
             raise ValueError("Specify a card name before the placement.")
         card, confidence = match_card(spoken)
-        x, y = ZONES[zone]
+        if zone in RELATIVE_OFFSETS:
+            if previous_position is None:
+                raise ValueError("Use an absolute placement before a relative placement.")
+            dx, dy = RELATIVE_OFFSETS[zone]
+            x = max(0.0, min(1.0, previous_position.x + dx))
+            y = max(0.0, min(1.0, previous_position.y + dy))
+            zone = f"relative {zone}"
+        else:
+            x, y = ZONES[zone]
+        previous_position = Position(zone=zone, x=x, y=y)
         commands.append(
             Command(
                 command_id=str(uuid4()),
                 card=card,
-                position=Position(zone=zone, x=x, y=y),
+                position=previous_position,
                 confidence=confidence,
                 original_text=clause.strip(),
             )

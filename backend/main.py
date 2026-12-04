@@ -19,8 +19,10 @@ from backend.core.engine import Engine
 from backend.mock.game import MockGame
 from backend.models import CalibrationConfig
 from backend.vision.engine import VisionEngine
+from backend.voice.macros import load_macros, save_macros
 from backend.voice.parser import CARDS
-from backend.voice.speech import VoskSpeech
+from backend.voice.speech import FasterWhisperSpeech, VoskSpeech
+from backend.voice.tts import SpokenConfirmation
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS_CARDS = ROOT / "assets" / "cards"
@@ -70,10 +72,14 @@ async def _vision_loop(app: FastAPI):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    voice = VoskSpeech()
+    use_whisper = os.getenv("SPEECH_ENGINE") == "faster-whisper"
+    voice = FasterWhisperSpeech() if use_whisper else VoskSpeech()
+    app.state.voice_model_env = "FASTER_WHISPER_MODEL" if use_whisper else "VOSK_MODEL"
+    announcer = SpokenConfirmation()
     mock_game = MockGame()
     engine = Engine(mock_game)
     engine.stop_listening = voice.stop
+    engine.announce = announcer.speak
     app.state.mock_game = mock_game
     app.state.engine = engine
     app.state.voice = voice
@@ -88,6 +94,7 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         voice.stop()
+        announcer.close()
         if app.state.vision_task:
             app.state.vision_task.cancel()
             await asyncio.gather(app.state.vision_task, return_exceptions=True)
@@ -106,6 +113,11 @@ class Submission(BaseModel):
 
 class Microphone(BaseModel):
     device: str | int | None = None
+    mode: Literal["continuous", "ptt"] = "continuous"
+
+
+class PushToTalk(BaseModel):
+    active: bool = Field(strict=True)
 
 
 class Simulation(BaseModel):
@@ -156,6 +168,21 @@ async def state():
 @app.get("/api/cards")
 def cards():
     return CARDS
+
+
+@app.get("/api/macros")
+def macros():
+    return load_macros()
+
+
+@app.post("/api/macros")
+def update_macros(macros: dict[str, str]):
+    try:
+        return save_macros(macros)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    except OSError as error:
+        raise HTTPException(503, "Could not save the macro map.") from error
 
 
 @app.get("/api/metrics")
@@ -324,14 +351,24 @@ async def start_listening(body: Microphone):
 
     try:
         voice.listen(
-            os.getenv("VOSK_MODEL"),
+            os.getenv(app.state.voice_model_env),
             body.device,
             transcription,
             lambda message: engine.emit("voice_error", message=message),
+            mode=body.mode,
         )
     except Exception as error:
         raise HTTPException(503, str(error)) from error
     return {"status": "starting"}
+
+
+@app.post("/api/listening/push-to-talk")
+async def push_to_talk(body: PushToTalk):
+    try:
+        app.state.voice.set_push_to_talk(body.active)
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
+    return {"active": body.active}
 
 
 @app.post("/api/listening/stop")

@@ -3,6 +3,7 @@ import json
 import os
 import queue
 import threading
+from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic
 from typing import Protocol
@@ -29,38 +30,122 @@ class SpeechEngine(Protocol):
     def transcribe(self, audio: bytes, sample_rate: int = 16000) -> tuple[str, float | None]: ...
 
 
-class VoskSpeech:
-    """
-    Default local speech engine using Vosk (Kaldi).
-    Chosen over Faster-Whisper as default because it provides true streaming
-    partial+final results on CPU with <50ms chunk latency and ~40MB small model.
-    """
+@dataclass
+class Release:
+    requested_at: float
 
+
+class MicrophoneSpeech:
     def __init__(self, min_confidence: float | None = None):
-        env_conf = os.getenv("VOICE_MIN_CONFIDENCE")
         self.min_confidence = (
-            min_confidence
-            if min_confidence is not None
-            else (float(env_conf) if env_conf else 0.7)
+            float(os.getenv("VOICE_MIN_CONFIDENCE", "0.7"))
+            if min_confidence is None else min_confidence
         )
         self.thread: threading.Thread | None = None
         self.shutdown = threading.Event()
-        self._cached_model = None
-        self._cached_model_path: str | None = None
+        self._gate = threading.Lock()
+        self._ptt = False
+        self._active = False
+        self._audio: queue.Queue[bytes | Release | None] = queue.Queue()
 
     @property
     def listening(self) -> bool:
         return bool(self.thread and self.thread.is_alive() and not self.shutdown.is_set())
 
-    def _get_model(self, model_path: str | None = None):
-        import vosk
+    def set_push_to_talk(self, active: bool) -> None:
+        with self._gate:
+            if not self.listening or not self._ptt:
+                raise ValueError("Start the microphone in PTT mode first.")
+            if self._active and not active:
+                self._audio.put_nowait(Release(monotonic()))
+            self._active = active
 
+    def listen(self, model_path, device, on_event, on_error, *, mode="continuous") -> None:
+        if self.thread and self.thread.is_alive():
+            raise ValueError("Microphone worker is already running or stopping.")
+        import sounddevice as sd
+
+        # Query once up front to report invalid device selections to the caller.
+        if isinstance(device, str) and device.isdecimal():
+            device = int(device)
+        sample_rate = self._sample_rate(sd, device)
+        loop = asyncio.get_running_loop()
+        self._audio = queue.Queue()
+        self._ptt = mode == "ptt"
+        self._active = False
+        self.shutdown.clear()
+
+        def callback(indata, frames, timing, status):
+            with self._gate:
+                if self.shutdown.is_set() or (self._ptt and not self._active):
+                    return
+                if self._audio.qsize() >= 60:
+                    self.shutdown.set()
+                    loop.call_soon_threadsafe(on_error, "Microphone processing could not keep up.")
+                    return
+                self._audio.put_nowait(bytes(indata))
+
+        def emit(text, final, confidence, started):
+            if text and not self.shutdown.is_set():
+                accepted = final and confidence is not None and confidence >= self.min_confidence
+                loop.call_soon_threadsafe(
+                    on_event, text, final, accepted, confidence,
+                    (monotonic() - started) * 1000,
+                )
+
+        recognize = self._recognizer(model_path, sample_rate, emit)
+        chunk_ms = 20 if self._ptt else 100
+
+        def run():
+            try:
+                with sd.RawInputStream(
+                    device=device, samplerate=sample_rate, blocksize=max(1, sample_rate * chunk_ms // 1000),
+                    channels=1, dtype="int16", callback=callback,
+                ):
+                    while not self.shutdown.is_set():
+                        item = self._audio.get()
+                        if item is None:
+                            break
+                        recognize(item)
+            except Exception as error:
+                loop.call_soon_threadsafe(on_error, str(error))
+
+        self.thread = threading.Thread(target=run, daemon=True)
+        self.thread.start()
+
+    def _sample_rate(self, sd, device) -> int:
+        return int(sd.query_devices(device, "input")["default_samplerate"])
+
+    def stop(self) -> None:
+        with self._gate:
+            self.shutdown.set()
+            self._active = False
+            self._audio.put_nowait(None)
+
+
+def _vosk_result(result: dict) -> tuple[str, float | None]:
+    words = result.get("result", [])
+    confidence = sum(word["conf"] for word in words) / len(words) if words else None
+    return result.get("text", ""), confidence
+
+
+class VoskSpeech(MicrophoneSpeech):
+    """Default streaming speech engine."""
+
+    def __init__(self, min_confidence: float | None = None):
+        super().__init__(min_confidence)
+        self._cached_model = None
+        self._cached_model_path: str | None = None
+
+    def _get_model(self, model_path: str | None = None):
         resolved = find_vosk_model(model_path)
         if not resolved:
             raise ValueError(
                 "No Vosk model found. Set VOSK_MODEL or run: python scripts/download_vosk_model.py"
             )
         if self._cached_model is None or self._cached_model_path != resolved:
+            import vosk
+
             vosk.SetLogLevel(-1)
             self._cached_model = vosk.Model(resolved)
             self._cached_model_path = resolved
@@ -70,88 +155,137 @@ class VoskSpeech:
         self, audio: bytes, sample_rate: int = 16000, model_path: str | None = None
     ) -> tuple[str, float | None]:
         """Transcribe a complete PCM-16 mono audio buffer."""
+        model = self._get_model(model_path)
         import vosk
 
-        model = self._get_model(model_path)
         recognizer = vosk.KaldiRecognizer(model, sample_rate)
         recognizer.SetWords(True)
         recognizer.AcceptWaveform(audio)
-        result = json.loads(recognizer.FinalResult())
-        text = result.get("text", "")
-        words = result.get("result", [])
-        confidence = sum(word["conf"] for word in words) / len(words) if words else None
-        return text, confidence
+        return _vosk_result(json.loads(recognizer.FinalResult()))
 
-    def listen(self, model_path, device, on_event, on_error) -> None:
-        import sounddevice as sd
+    def _recognizer(self, model_path, sample_rate, emit):
+        model = self._get_model(model_path)
         import vosk
 
-        if self.thread and self.thread.is_alive():
-            raise ValueError("Microphone worker is already running or stopping.")
-        model = self._get_model(model_path)
-        if isinstance(device, str) and device.isdecimal():
-            device = int(device)
-        sample_rate = int(sd.query_devices(device, "input")["default_samplerate"])
-        loop = asyncio.get_running_loop()
-        audio_q: queue.Queue[bytes] = queue.Queue(maxsize=20)
-        self.shutdown.clear()
+        recognizer = vosk.KaldiRecognizer(model, sample_rate)
+        recognizer.SetWords(True)
+        buffered_words = []
+        buffered_text = []
+        previous = ""
 
-        def callback(indata, frames, timing, status):
-            try:
-                audio_q.put_nowait(bytes(indata))
-            except queue.Full:
-                self.shutdown.set()
-                loop.call_soon_threadsafe(on_error, "Microphone processing could not keep up.")
-
-        def run():
-            try:
-                recognizer = vosk.KaldiRecognizer(model, sample_rate)
-                recognizer.SetWords(True)
+        def recognize(item):
+            nonlocal previous
+            started = monotonic()
+            if isinstance(item, Release):
+                result = json.loads(recognizer.FinalResult())
+                buffered_words.extend(result.get("result", []))
+                buffered_text.append(result.get("text", ""))
+                text, confidence = _vosk_result({
+                    "text": " ".join(filter(None, buffered_text)),
+                    "result": buffered_words,
+                })
+                recognizer.Reset()
+                buffered_words.clear()
+                buffered_text.clear()
                 previous = ""
-                with sd.RawInputStream(
-                    device=device,
-                    samplerate=sample_rate,
-                    blocksize=1600,
-                    channels=1,
-                    dtype="int16",
-                    callback=callback,
-                ):
-                    while not self.shutdown.is_set():
-                        try:
-                            chunk = audio_q.get(timeout=0.2)
-                        except queue.Empty:
-                            continue
-                        start = monotonic()
-                        final = recognizer.AcceptWaveform(chunk)
-                        result = json.loads(
-                            recognizer.Result() if final else recognizer.PartialResult()
-                        )
-                        text = result.get("text" if final else "partial", "")
-                        if not text or (not final and text == previous):
-                            continue
-                        previous = "" if final else text
-                        words = result.get("result", [])
-                        confidence = (
-                            sum(word["conf"] for word in words) / len(words) if words else None
-                        )
-                        accepted = (
-                            final
-                            and confidence is not None
-                            and confidence >= self.min_confidence
-                        )
-                        loop.call_soon_threadsafe(
-                            on_event,
-                            text,
-                            final,
-                            accepted,
-                            confidence,
-                            (monotonic() - start) * 1000,
-                        )
-            except Exception as error:
-                loop.call_soon_threadsafe(on_error, str(error))
+                emit(text, True, confidence, item.requested_at)
+                return
+            if recognizer.AcceptWaveform(item):
+                result = json.loads(recognizer.Result())
+                if self._ptt:
+                    buffered_words.extend(result.get("result", []))
+                    buffered_text.append(result.get("text", ""))
+                else:
+                    text, confidence = _vosk_result(result)
+                    emit(text, True, confidence, started)
+                previous = ""
+                return
+            text = json.loads(recognizer.PartialResult()).get("partial", "")
+            if text and text != previous:
+                emit(text, False, None, started)
+                previous = text
 
-        self.thread = threading.Thread(target=run, daemon=True)
-        self.thread.start()
+        return recognize
 
-    def stop(self) -> None:
-        self.shutdown.set()
+
+class FasterWhisperSpeech(MicrophoneSpeech):
+    """Optional CPU speech engine using locally cached Faster-Whisper weights."""
+
+    def __init__(self, min_confidence: float | None = None):
+        super().__init__(min_confidence)
+        self._model = None
+        self._model_path = None
+        self._model_lock = threading.Lock()
+
+    def _decode(self, audio: bytes, sample_rate: int, model_path: str | None):
+        import math
+        import numpy as np
+
+        samples = np.frombuffer(audio, dtype="<i2").astype(np.float32) / 32768
+        if not samples.size or not np.any(samples):
+            return "", None
+        if sample_rate != 16000:
+            indices = np.arange(round(samples.size * 16000 / sample_rate)) * sample_rate / 16000
+            samples = np.interp(indices, np.arange(samples.size), samples).astype(np.float32)
+        path = model_path or os.getenv("FASTER_WHISPER_MODEL") or "base.en"
+        with self._model_lock:
+            if self._model is None or self._model_path != path:
+                from faster_whisper import WhisperModel
+
+                self._model = WhisperModel(path, device="cpu", compute_type="int8", local_files_only=True)
+                self._model_path = path
+            segments, _ = self._model.transcribe(
+                samples, language="en", vad_filter=True, condition_on_previous_text=False
+            )
+            segments = [segment for segment in segments if segment.text.strip()]
+        duration = sum(max(0.01, s.end - s.start) for s in segments)
+        confidence = (
+            sum(max(0.01, s.end - s.start) * math.exp(min(0, s.avg_logprob)) for s in segments)
+            / duration if duration else None
+        )
+        return " ".join(s.text.strip() for s in segments), confidence
+
+    def transcribe(self, audio: bytes, sample_rate: int = 16000) -> tuple[str, float | None]:
+        return self._decode(audio, sample_rate, None)
+
+    def listen(self, model_path, device, on_event, on_error, *, mode="continuous") -> None:
+        try:
+            import faster_whisper
+        except ImportError as error:
+            raise ValueError("Install the optional faster-whisper package to use this backend.") from error
+        super().listen(model_path, device, on_event, on_error, mode=mode)
+
+    def _recognizer(self, model_path, sample_rate, emit):
+        import numpy as np
+
+        audio = bytearray()
+        quiet_chunks = 0
+        speech_detected = False
+        max_bytes = sample_rate * 2 * 30
+
+        def recognize(item):
+            nonlocal quiet_chunks, speech_detected
+            if isinstance(item, Release):
+                started = item.requested_at
+            else:
+                started = monotonic()
+                if self._ptt:
+                    audio.extend(item[:max(0, max_bytes - len(audio))])
+                    return
+                samples = np.frombuffer(item, dtype="<i2").astype(np.float32)
+                loud = bool(samples.size and np.sqrt(np.mean(samples ** 2)) >= 250)
+                speech_detected = speech_detected or loud
+                if not speech_detected:
+                    return
+                audio.extend(item)
+                quiet_chunks = 0 if loud else quiet_chunks + 1
+                if quiet_chunks < 6 and len(audio) < max_bytes:
+                    return
+            if audio:
+                text, confidence = self._decode(bytes(audio), sample_rate, model_path)
+                emit(text, True, confidence, started)
+                audio.clear()
+            quiet_chunks = 0
+            speech_detected = False
+
+        return recognize

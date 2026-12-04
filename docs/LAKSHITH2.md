@@ -41,3 +41,23 @@
 1. Add unit tests in `tests/test_macros_and_relative.py` covering macros, relative position clamping, and `FasterWhisperSpeech` interface.
 2. Run `python -m pytest -v` and `python scripts/smoke_test.py` and confirm all tests pass.
 3. Commit to `feature/voice-lakshith2` and push to `origin`.
+
+## Running the voice features
+
+- Use `GET /api/macros` to read the phrase-to-command map. `POST /api/macros`
+  accepts the same JSON object and replaces the map. Aliases match whole clauses
+  case-insensitively and expand once. For example, say `tank push, then fireball cycle`.
+- A relative command uses the position of the most recently accepted parsed
+  command, including an earlier command in the same chain. It still goes through
+  the normal placement and elixir checks.
+- Start push-to-talk with `POST /api/listening/start` and `{"mode":"ptt"}`.
+  Send `{"active":true}` to `POST /api/listening/push-to-talk` on press and
+  `{"active":false}` on release. The microphone stays open between presses.
+  Omit `mode` to retain continuous listening.
+- Vosk is the default. To use Faster-Whisper, install `faster-whisper`, set
+  `SPEECH_ENGINE=faster-whisper`, and set `FASTER_WHISPER_MODEL` to a local
+  model directory or a cached model name. The default model name is `base.en`.
+  The app loads models from disk and does not download weights during listening.
+- Set `ENABLE_TTS=1` for spoken deployment and insufficient-elixir messages.
+  Windows can use its built-in speech synthesizer. On other platforms, install
+  `pyttsx3` and its native speech engine.
