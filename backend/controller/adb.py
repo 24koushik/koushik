@@ -1,13 +1,19 @@
+"""Async ADB bridge and RealGameController hardware execution & confirmation loop."""
 import asyncio
+from contextlib import suppress
 import json
 import os
+from pathlib import Path
+import re
 import shutil
 import subprocess
-from pathlib import Path
 from time import monotonic, time
 
 from backend.models import CalibrationConfig, GameState, HandCard, Position
 from backend.utils import atomic_write_json
+
+_SAFE_SERIAL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+_SAFE_ADDR_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]{0,118}(:[0-9]{1,5})?$")
 
 DATA_DIR = Path(__file__).resolve().parents[2] / "data"
 CALIBRATION_PATH = DATA_DIR / "calibration.json"
@@ -86,13 +92,20 @@ class AdbController:
     """Async ADB wrapper for device discovery, screen capture, and input injection."""
 
     def __init__(self, serial: str | None = None, executable: str | None = None):
+        if serial is not None and not _SAFE_SERIAL_RE.fullmatch(serial):
+            raise ValueError("Invalid ADB device serial.")
         self.serial = serial
-        self.executable = find_adb(executable)
+        resolved = find_adb(executable)
+        if resolved and resolved.startswith("-"):
+            raise ValueError("Invalid ADB executable path.")
+        self.executable = resolved
 
     def is_installed(self) -> bool:
+        """Return True when an ADB executable has been resolved."""
         return bool(self.executable)
 
     async def run(self, *args: str, selected: bool = True, timeout: float = 5) -> bytes:
+        """Execute an ADB subcommand with strict process cleanup on timeout/cancel."""
         if not self.executable:
             raise RuntimeError("ADB is missing. Add Android platform-tools to PATH.")
         if selected and not self.serial:
@@ -110,10 +123,8 @@ class AdbController:
             stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
         except (TimeoutError, asyncio.CancelledError) as error:
             if process.returncode is None:
-                try:
+                with suppress(ProcessLookupError):
                     process.kill()
-                except ProcessLookupError:
-                    pass
             await process.communicate()
             if isinstance(error, TimeoutError):
                 raise TimeoutError(f"ADB {args[0]} timed out after {timeout:g} seconds.") from error
@@ -144,7 +155,11 @@ class AdbController:
         return devices
 
     async def connect(self, address: str) -> str:
-        return (await self.run("connect", address, selected=False)).decode(errors="replace").strip()
+        """Connect to a wireless or emulator ADB host[:port] endpoint."""
+        cleaned = address.strip()
+        if not _SAFE_ADDR_RE.fullmatch(cleaned):
+            raise ValueError("Invalid ADB address.")
+        return (await self.run("connect", cleaned, selected=False)).decode(errors="replace").strip()
 
     async def screen_size(self) -> tuple[int, int]:
         output = (await self.run("shell", "wm", "size")).decode(errors="replace")

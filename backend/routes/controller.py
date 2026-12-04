@@ -1,5 +1,6 @@
 """ADB device discovery, screen capture, phone touch, and mode switching routes."""
 import asyncio
+from contextlib import suppress
 import logging
 import os
 from typing import Literal
@@ -107,10 +108,8 @@ async def preview(request: Request, debug: int = 0) -> StreamingResponse:
                         break
                     latest = engine.debug_version if debug else engine.preview_version
                     if latest == version or (engine.latest_debug_jpeg if debug else engine.latest_preview_jpeg) is None:
-                        try:
+                        with suppress(TimeoutError):
                             await asyncio.wait_for(engine.preview_condition.wait(), timeout=5)
-                        except TimeoutError:
-                            pass
                         continue
             version = current_version
             yield (

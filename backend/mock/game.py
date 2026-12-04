@@ -1,3 +1,4 @@
+"""Offline simulated Clash Royale match state and elixir generator."""
 import asyncio
 from collections import deque
 from time import monotonic, time
@@ -26,6 +27,7 @@ class MockGame:
         self.enemy_threats: list[EnemyThreat] = []
 
     def state(self) -> GameState:
+        """Advance elixir regeneration and return the current simulated GameState."""
         now = monotonic()
         if self.active and self.connected:
             self.elixir = min(10.0, self.elixir + (now - self.last_update) / self.regen_seconds)
@@ -54,6 +56,7 @@ class MockGame:
         )
 
     async def deploy(self, slot: int, position: Position) -> tuple[str, str]:
+        """Simulate placing the card in `slot` at `position` and rotating the deck."""
         await asyncio.sleep(self.delay)
         if not self.connected or not self.active:
             raise ValueError("Simulation unavailable.")

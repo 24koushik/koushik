@@ -1,11 +1,12 @@
 """Read-only scrcpy 5.0.1 video over the selected device's ADB tunnel."""
 import asyncio
+from contextlib import suppress
 import os
+from pathlib import Path
 import secrets
 import struct
 import subprocess
 import time
-from pathlib import Path
 
 SCRCPY_VERSION = "5.0.1"
 SESSION = 1 << 63
@@ -13,6 +14,8 @@ CONFIG = 1 << 62
 
 
 class PhoneVideo:
+    """Continuous USB video preview powered by scrcpy 5.0.1 and PyAV."""
+
     def __init__(self, adb):
         self.adb = adb
         self.frame = None
@@ -21,6 +24,7 @@ class PhoneVideo:
         self.error = None
 
     def server_path(self):
+        """Locate the bundled or configured scrcpy-server executable."""
         configured = os.getenv("SCRCPY_SERVER_PATH")
         if configured:
             return Path(configured)
@@ -28,12 +32,14 @@ class PhoneVideo:
         return Path(exe).parent / "scrcpy-server" if exe else None
 
     async def wait_for_frame(self, after, timeout):
+        """Wait for the next decoded H.264 frame beyond sequence `after`."""
         if self.sequence == after:
             self.changed.clear()
             await asyncio.wait_for(self.changed.wait(), timeout)
         return self.sequence, self.frame
 
     async def run(self):
+        """Maintain the continuous video stream loop with reconnect backoff."""
         try:
             import av
         except ImportError:
@@ -59,18 +65,14 @@ class PhoneVideo:
                 if process.stderr:
                     detail = (await process.stderr.read()).decode(errors="replace").strip()
                 raise RuntimeError(detail or "scrcpy-server exited before opening video.")
-            try:
+            with suppress(OSError, asyncio.IncompleteReadError, TimeoutError):
                 reader, writer = await asyncio.open_connection("127.0.0.1", port)
                 if await asyncio.wait_for(reader.readexactly(1), 0.35) == b"\0":
                     return reader, writer
-            except (OSError, asyncio.IncompleteReadError, TimeoutError):
-                pass
             if writer:
                 writer.close()
-                try:
+                with suppress(OSError):
                     await writer.wait_closed()
-                except OSError:
-                    pass
                 writer = None
             await asyncio.sleep(0.08)
         raise RuntimeError("The phone did not open the scrcpy video socket.")
@@ -109,27 +111,20 @@ class PhoneVideo:
     async def _cleanup_stream(self, writer, process, port: int | None, remote: str) -> None:
         if writer:
             writer.close()
-            try:
+            with suppress(OSError):
                 await writer.wait_closed()
-            except OSError:
-                pass
         if process and process.returncode is None:
-            try:
+            with suppress(ProcessLookupError):
                 process.terminate()
-            except ProcessLookupError:
-                pass
             await process.wait()
         if port:
-            try:
+            with suppress(RuntimeError, OSError, TimeoutError):
                 await self.adb.run("forward", "--remove", f"tcp:{port}")
-            except (RuntimeError, OSError, TimeoutError):
-                pass
-        try:
+        with suppress(RuntimeError, OSError, TimeoutError):
             await self.adb.run("shell", "rm", "-f", remote)
-        except (RuntimeError, OSError, TimeoutError):
-            pass
 
-    async def read_stream(self, av, server):
+    async def read_stream(self, av, server) -> None:
+        """Launch scrcpy-server on ADB device, open tunnel socket, and decode H.264 video."""
         session = f"{secrets.randbits(31):08x}"
         remote = f"/data/local/tmp/autoclash-{session}.jar"
         port = process = writer = None

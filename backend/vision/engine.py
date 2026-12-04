@@ -1,4 +1,6 @@
+"""OpenCV card recognition, elixir measurement, tower collapse & enemy threat vision engine."""
 from collections import deque
+from contextlib import suppress
 from math import isfinite
 from pathlib import Path
 from statistics import median
@@ -12,6 +14,7 @@ TEMPLATE_SIZE = (48, 48)
 CARD_MARGIN = 0.04
 DEFAULT_HSV = [[125, 90, 90], [179, 255, 255]]
 ELIXIR_SEGMENTS = 10
+MAX_TEMPLATE_BYTES = 2 * 1024 * 1024
 
 
 class VisionEngine:
@@ -57,13 +60,18 @@ class VisionEngine:
         return texture / np.linalg.norm(texture)
 
     def reload_templates(self) -> int:
+        """Load and pre-normalize BGR and grayscale card template banks into memory."""
         templates = []
         gray_templates = []
         for name in CARDS:
             for path in sorted((self.template_root / name).glob("*.png")):
+                if path.is_symlink():
+                    continue
                 try:
-                    image = self.cv.imdecode(self.np.frombuffer(path.read_bytes(), dtype=self.np.uint8),
-                                             self.cv.IMREAD_COLOR)
+                    raw = path.read_bytes()
+                    if len(raw) > MAX_TEMPLATE_BYTES:
+                        continue
+                    image = self.cv.imdecode(self.np.frombuffer(raw, dtype=self.np.uint8), self.cv.IMREAD_COLOR)
                 except (OSError, self.cv.error):
                     continue
                 if image is not None:
@@ -126,16 +134,15 @@ class VisionEngine:
         return card_dir
 
     def delete_templates(self, card_name: str) -> int:
+        """Delete all saved PNG templates for `card_name` and refresh the template bank."""
         card_dir = self._resolved_card_dir(card_name)
         removed = 0
         if card_dir.exists():
             for path in card_dir.glob("*.png"):
                 path.unlink()
                 removed += 1
-            try:
+            with suppress(OSError):
                 card_dir.rmdir()
-            except OSError:
-                pass
         self.reload_templates()
         return removed
 

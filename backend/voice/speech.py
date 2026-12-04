@@ -1,13 +1,15 @@
+"""Offline streaming speech recognition engines (Vosk & Faster-Whisper) with noise gating."""
+from array import array
 import asyncio
+from collections import deque
+from contextlib import suppress
+from dataclasses import dataclass
 import json
 import math
 import os
+from pathlib import Path
 import queue
 import threading
-from array import array
-from collections import deque
-from dataclasses import dataclass
-from pathlib import Path
 from time import monotonic
 from typing import Protocol
 
@@ -132,10 +134,8 @@ class MicrophoneSpeech:
                 if self.shutdown.is_set() or (self._ptt and not self._active):
                     return
                 if self._audio.qsize() >= 80:
-                    try:
+                    with suppress(queue.Empty):
                         self._audio.get_nowait()
-                    except queue.Empty:
-                        pass
                 raw = bytes(indata)
                 if on_level is not None:
                     now = monotonic()

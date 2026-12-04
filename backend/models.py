@@ -1,15 +1,20 @@
+"""Shared Pydantic domain contracts for game state, commands, threats, and calibration."""
 from time import time
 from typing import Literal
 from pydantic import BaseModel, Field
 
 
 class Position(BaseModel):
+    """Normalized [0..1] arena target coordinates and zone label."""
+
     zone: str
     x: float = Field(ge=0, le=1)
     y: float = Field(ge=0, le=1)
 
 
 class Command(BaseModel):
+    """Parsed card deployment action queued for execution."""
+
     command_id: str
     action: Literal["deploy"] = "deploy"
     card: str
@@ -20,6 +25,8 @@ class Command(BaseModel):
 
 
 class HandCard(BaseModel):
+    """Single recognized hand slot with elixir cost and vision confidence."""
+
     slot: int
     card: str | None
     cost: int | None
@@ -27,6 +34,8 @@ class HandCard(BaseModel):
 
 
 class EnemyThreat(BaseModel):
+    """Detected enemy unit badge mapped onto the A1-H6 grid and lane."""
+
     zone: str
     x: float = Field(ge=0, le=1)
     y: float = Field(ge=0, le=1)
@@ -35,6 +44,8 @@ class EnemyThreat(BaseModel):
 
 
 class GameState(BaseModel):
+    """Unified match telemetry published by mock or hardware vision."""
+
     timestamp: float
     match_active: bool
     connected: bool
@@ -50,6 +61,8 @@ class GameState(BaseModel):
 
 
 class ExecutionResult(BaseModel):
+    """Recorded deployment lifecycle outcome and end-to-end latency."""
+
     command_id: str
     status: Literal[
         "simulated",
@@ -68,6 +81,8 @@ class ExecutionResult(BaseModel):
 
 
 class CalibrationConfig(BaseModel):
+    """Normalized arena, four card slots, elixir region, and HSV thresholds."""
+
     arena: list[float] = Field(min_length=4, max_length=4)
     slots: list[list[float]] = Field(min_length=4, max_length=4)
     elixir: list[float] = Field(min_length=4, max_length=4)

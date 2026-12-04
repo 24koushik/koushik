@@ -1,11 +1,15 @@
-"""A frozen phone frame for repeatable calibration and match verification."""
+"""Frozen phone frame storage, HUD verification, and elixir HSV calibration."""
 import json
 from pathlib import Path
 
 from backend.utils import atomic_write_json
 
+MAX_FRAME_BYTES = 10 * 1024 * 1024
+
 
 class PhoneSetup:
+    """Manage a repeatable frozen screenshot and persistent Battle HUD reference."""
+
     def __init__(self, path: Path):
         self.path = path
         self.frozen = None
@@ -14,15 +18,19 @@ class PhoneSetup:
         self.reference = None
         if path.is_file() and not path.is_symlink():
             try:
-                self.reference = json.loads(path.read_text(encoding="utf-8"))
+                loaded = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict) and {"bounds", "shape", "sample"} <= loaded.keys():
+                    self.reference = loaded
             except (OSError, json.JSONDecodeError):
                 self.reference = None
 
-    def clear_frame(self):
+    def clear_frame(self) -> None:
+        """Discard the active frozen calibration image and increment revision."""
         self.frozen = self.frozen_png = None
         self.revision += 1
 
-    def freeze(self, png: bytes):
+    def freeze(self, png: bytes) -> int:
+        """Decode and pin a captured PNG screenshot for calibration and teaching."""
         self.frozen = self.decode(png)
         self.frozen_png = png
         self.revision += 1
@@ -30,9 +38,12 @@ class PhoneSetup:
 
     @staticmethod
     def decode(png: bytes):
+        """Decode a bounded PNG byte buffer into a BGR numpy array."""
         import cv2
         import numpy as np
 
+        if not png or len(png) > MAX_FRAME_BYTES:
+            raise ValueError("Phone frame size is invalid or exceeds limit.")
         frame = cv2.imdecode(np.frombuffer(png, dtype=np.uint8), cv2.IMREAD_COLOR)
         if frame is None:
             raise ValueError("The phone frame could not be decoded.")
@@ -40,22 +51,25 @@ class PhoneSetup:
 
     @staticmethod
     def sample(frame, bounds):
+        """Extract a normalized grayscale 32x32 patch from a calibrated region."""
         import cv2
 
         h, w = frame.shape[:2]
-        l, t, r, b = bounds
-        patch = frame[round(t * h):round(b * h), round(l * w):round(r * w)]
+        left, top, right, bottom = bounds
+        patch = frame[round(top * h):round(bottom * h), round(left * w):round(right * w)]
         if not patch.size or min(patch.shape[:2]) < 8:
             raise ValueError("Select a larger static battle HUD detail.")
         return cv2.cvtColor(cv2.resize(patch, (32, 32), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
 
-    def clear_reference(self):
-        if self.path.is_file():
+    def clear_reference(self) -> None:
+        """Remove the saved Battle HUD verification file from disk."""
+        if self.path.is_file() and not self.path.is_symlink():
             self.path.unlink()
         self.reference = None
 
     @staticmethod
     def sample_elixir_hsv(frame, x_norm: float, y_norm: float) -> list[list[int]]:
+        """Compute bounded HSV lower/upper filter bounds around a sampled elixir pixel."""
         import cv2
         import numpy as np
 
@@ -72,7 +86,8 @@ class PhoneSetup:
         val_min = max(45, int(round(med_v)) - 75)
         return [[max(0, hue_i - 18), sat_min, val_min], [min(179, hue_i + 18), 255, 255]]
 
-    def teach_match(self, bounds):
+    def teach_match(self, bounds) -> None:
+        """Persist a normalized static Battle HUD reference region atomically."""
         sample = self.sample(self.frozen, bounds)
         if sample.std() < 12:
             raise ValueError("Select a battle-only HUD detail with more contrast.")
@@ -81,6 +96,7 @@ class PhoneSetup:
         self.reference = data
 
     def match_visible(self, frame) -> bool:
+        """Check whether the saved Battle HUD template is currently visible on screen."""
         import cv2
         import numpy as np
 

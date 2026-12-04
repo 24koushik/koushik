@@ -1,6 +1,6 @@
 """FastAPI control desk server for AutoClashRoyale."""
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 import json
 import logging
 import os
@@ -59,6 +59,7 @@ PREFERRED_PHONE = ROOT / "data" / "phone.local.json"
 _LOGGER = logging.getLogger(__name__)
 _LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 MAX_WS_CLIENTS = 16
+MAX_REQUEST_BYTES = 1_048_576
 
 
 def _is_allowed_origin(origin: str | None) -> bool:
@@ -165,7 +166,14 @@ app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost
 
 @app.middleware("http")
 async def _security_headers(request, call_next):
-    """Enforce same-origin state mutations and attach browser security headers."""
+    """Enforce request size limit, same-origin state mutations, and OWASP security headers."""
+    content_length = request.headers.get("content-length")
+    if content_length:
+        try:
+            if int(content_length) > MAX_REQUEST_BYTES:
+                return JSONResponse({"detail": "Request payload too large."}, status_code=413)
+        except ValueError:
+            return JSONResponse({"detail": "Invalid Content-Length header."}, status_code=400)
     if request.method in {"POST", "PUT", "PATCH", "DELETE"} and not _is_allowed_origin(request.headers.get("origin")):
         return JSONResponse({"detail": "Cross-origin state mutation forbidden."}, status_code=403)
     response = await call_next(request)
@@ -173,6 +181,9 @@ async def _security_headers(request, call_next):
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "no-referrer")
     response.headers.setdefault("Permissions-Policy", "camera=(), geolocation=(), payment=()")
+    response.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
+    response.headers.setdefault("Cross-Origin-Resource-Policy", "same-origin")
+    response.headers.setdefault("X-Permitted-Cross-Domain-Policies", "none")
     response.headers.setdefault(
         "Content-Security-Policy",
         "default-src 'self'; script-src 'self'; style-src 'self'; "
@@ -534,12 +545,10 @@ async def events(socket: WebSocket) -> None:
     try:
         while True:
             await socket.send_json(snapshot())
-            try:
+            with suppress(TimeoutError):
                 message = await asyncio.wait_for(socket.receive(), timeout=0.25)
                 if message["type"] == "websocket.disconnect":
                     return
-            except TimeoutError:
-                pass
     except (WebSocketDisconnect, OSError):
         return
     finally:

@@ -1,5 +1,6 @@
 """Phone capture, frame decoding, and live vision loop runtime."""
 import asyncio
+import logging
 import struct
 import time
 
@@ -9,6 +10,8 @@ from backend.controller.adb import RealGameController
 from backend.controller.phone_setup import PhoneSetup
 from backend.controller.video import PhoneVideo
 from backend.core.engine import Engine
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def encode_png(bgr) -> bytes | None:
@@ -72,6 +75,8 @@ async def _capture_next_frame(video, stream, controller: RealGameController, seq
         return sequence, video_frame, None, static_frame, decoded.width, decoded.height, frame_time, "USB video"
     frame_time = time.time()
     png = await controller.adb.capture()
+    if len(png) < 24 or not png.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ValueError("Invalid PNG signature received from ADB screencap.")
     width, height = struct.unpack(">II", png[16:24])
     return sequence, None, png, False, width, height, frame_time, "USB snapshots"
 
@@ -234,7 +239,8 @@ async def vision_loop(app: FastAPI, controller: RealGameController | None = None
             except asyncio.CancelledError:
                 raise
             except (RuntimeError, OSError, TimeoutError, ValueError, struct.error, AttributeError) as exc:
-                err_msg = str(exc) or "Phone capture interrupted."
+                _LOGGER.warning("Phone capture cycle interrupted: %s", exc)
+                err_msg = "Phone capture interrupted."
                 engine.controller_error = err_msg
                 engine.capture_source = None
                 engine.capture_fps = None

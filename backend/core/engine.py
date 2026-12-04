@@ -1,7 +1,11 @@
+"""Event-driven command queue, territory rules, elixir waiting, and latency metrics engine."""
 import asyncio
 from collections import deque
+import logging
 from time import monotonic, time
 from typing import Literal, Protocol
+
+_LOGGER = logging.getLogger(__name__)
 
 from backend.models import Command, ExecutionResult, GameState, Position
 from backend.voice.parser import CARDS, CONTROL, normalize, parse
@@ -288,7 +292,8 @@ class Engine:
         except ValueError as error:
             self.record(command, start, "rejected", str(error))
         except (OSError, RuntimeError, TimeoutError) as error:
-            self.record(command, start, "failed", str(error))
+            _LOGGER.warning("Hardware deployment failed for %s: %s", command.card, error)
+            self.record(command, start, "failed", "Hardware execution error.")
             self.clear()
         except asyncio.CancelledError:
             self.record(command, start, "cancelled", "Emergency stop.")

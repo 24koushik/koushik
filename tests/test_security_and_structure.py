@@ -18,6 +18,9 @@ def test_security_headers_and_no_store_present():
         assert html_res.headers.get("X-Content-Type-Options") == "nosniff"
         assert html_res.headers.get("X-Frame-Options") == "DENY"
         assert html_res.headers.get("Referrer-Policy") == "no-referrer"
+        assert html_res.headers.get("Cross-Origin-Opener-Policy") == "same-origin"
+        assert html_res.headers.get("Cross-Origin-Resource-Policy") == "same-origin"
+        assert html_res.headers.get("X-Permitted-Cross-Domain-Policies") == "none"
         csp = html_res.headers.get("Content-Security-Policy", "")
         assert "default-src 'self'" in csp
         assert "frame-ancestors 'none'" in csp
@@ -26,6 +29,13 @@ def test_security_headers_and_no_store_present():
             api_res = client.get(path)
             assert api_res.status_code == 200
             assert api_res.headers.get("Cache-Control") == "no-store"
+
+        oversized = client.post(
+            "/api/commands",
+            content="{" + ('"text":"' + "a" * 1_100_000 + '"}'),
+            headers={"Content-Type": "application/json"},
+        )
+        assert oversized.status_code == 413
 
 
 def test_cross_origin_csrf_and_websocket_blocked():
@@ -169,7 +179,39 @@ def test_frontend_wcag_accessibility_contract():
     ):
         assert required_css in css
 
-    for required_js in ("ArrowRight", "ArrowLeft", "aria-valuetext", "announce(", "liveModalTrigger"):
+    for required_js in ("ArrowRight", "ArrowLeft", "aria-valuetext", "liveModalTrigger"):
         assert required_js in js
     assert "confirm(" not in js
     assert "innerHTML" not in js
+
+    for js_file in sorted([root / "app.js", *(root / "js").glob("*.js")]):
+        content = js_file.read_text(encoding="utf-8")
+        assert "innerHTML" not in content
+        assert "eval(" not in content
+    assert "announce(" in (root / "js" / "state.js").read_text(encoding="utf-8")
+
+
+def test_zipslip_and_scheme_validation(tmp_path):
+    import zipfile
+    from scripts.download_vosk_model import download_https_file, safe_extract_zip
+
+    evil_zip = tmp_path / "evil.zip"
+    with zipfile.ZipFile(evil_zip, "w") as zf:
+        zf.writestr("../../outside.txt", "pwn")
+    with zipfile.ZipFile(evil_zip, "r") as zf:
+        with pytest.raises(ValueError, match="Unsafe path"):
+            safe_extract_zip(zf, tmp_path / "out")
+
+    with pytest.raises(ValueError, match="Only HTTPS"):
+        download_https_file("http://example.com/model.zip", tmp_path / "m.zip")
+
+
+def test_phone_setup_bounds_and_corrupt_reference(tmp_path):
+    from backend.controller.phone_setup import MAX_FRAME_BYTES, PhoneSetup
+
+    ref_path = tmp_path / "ref.json"
+    ref_path.write_text("{corrupt", encoding="utf-8")
+    setup = PhoneSetup(ref_path)
+    assert setup.reference is None
+    with pytest.raises(ValueError, match="exceeds limit"):
+        PhoneSetup.decode(b"0" * (MAX_FRAME_BYTES + 1))

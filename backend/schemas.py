@@ -55,8 +55,24 @@ class TouchInput(StrictSchema):
 
 
 class Microphone(StrictSchema):
+    """Microphone selection and listening mode configuration."""
+
     device: str | int | None = None
     mode: Literal["continuous", "ptt"] = "continuous"
+
+    @field_validator("device")
+    @classmethod
+    def check_device_bounds(cls, value: str | int | None) -> str | int | None:
+        if isinstance(value, bool):
+            raise ValueError("Invalid microphone device.")
+        if isinstance(value, int) and not 0 <= value <= 256:
+            raise ValueError("Microphone device index out of range.")
+        if isinstance(value, str):
+            cleaned = value.strip()
+            if len(cleaned) > 128:
+                raise ValueError("Microphone device name too long.")
+            return cleaned or None
+        return value
 
 
 class PushToTalk(StrictSchema):
