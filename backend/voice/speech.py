@@ -243,9 +243,20 @@ class VoskSpeech(MicrophoneSpeech):
         buffered_words = []
         buffered_text = []
         previous = ""
+        stable_count = 0
+
+        def _is_complete_command(candidate: str) -> bool:
+            from backend.voice.parser import CONTROL, normalize, parse
+
+            if normalize(candidate) in CONTROL:
+                return True
+            try:
+                return bool(parse(candidate))
+            except ValueError:
+                return False
 
         def recognize(item):
-            nonlocal previous
+            nonlocal previous, stable_count
             started = monotonic()
             if isinstance(item, Release):
                 result = json.loads(recognizer.FinalResult())
@@ -259,6 +270,7 @@ class VoskSpeech(MicrophoneSpeech):
                 buffered_words.clear()
                 buffered_text.clear()
                 previous = ""
+                stable_count = 0
                 emit(text, True, confidence, item.requested_at)
                 return
             if recognizer.AcceptWaveform(item):
@@ -270,11 +282,24 @@ class VoskSpeech(MicrophoneSpeech):
                     text, confidence = _vosk_result(result)
                     emit(text, True, confidence, started)
                 previous = ""
+                stable_count = 0
                 return
             text = _clean_text(json.loads(recognizer.PartialResult()).get("partial", ""))
-            if text and text != previous:
-                emit(text, False, None, started)
-                previous = text
+            if not text:
+                previous = ""
+                stable_count = 0
+                return
+            if text == previous:
+                stable_count += 1
+                if not self._ptt and stable_count == 2 and _is_complete_command(text):
+                    recognizer.Reset()
+                    previous = ""
+                    stable_count = 0
+                    emit(text, True, 0.85, started)
+                return
+            stable_count = 0
+            emit(text, False, None, started)
+            previous = text
 
         return recognize
 
