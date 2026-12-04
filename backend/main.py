@@ -348,6 +348,11 @@ class TtsToggle(BaseModel):
     enabled: bool
 
 
+class NoiseFilterConfig(BaseModel):
+    noise_gate: bool = True
+    require_wake_word: bool = False
+
+
 class TeachReference(BaseModel):
     frame: int
     bounds: list[float] | None = Field(default=None, min_length=4, max_length=4)
@@ -439,6 +444,15 @@ def update_macros(macros: dict[str, str]):
 def toggle_tts(body: TtsToggle):
     app.state.announcer.enabled = body.enabled
     return {"enabled": app.state.announcer.enabled}
+
+
+@app.post("/api/listening/noise-filter")
+def set_noise_filter(body: NoiseFilterConfig):
+    voice = app.state.voice
+    if hasattr(voice, "noise_gate_enabled"):
+        voice.noise_gate_enabled = body.noise_gate
+    app.state.require_wake_word = body.require_wake_word
+    return {"noise_gate": body.noise_gate, "require_wake_word": body.require_wake_word}
 
 
 @app.get("/api/metrics")
@@ -864,10 +878,16 @@ async def start_listening(body: Microphone):
             latency_ms=latency,
         )
         if accepted:
+            if getattr(app.state, "require_wake_word", False):
+                norm = normalize(text)
+                wake_prefixes = ("drop ", "play ", "deploy ", "place ", "put ")
+                if norm not in CONTROL and not norm.startswith(wake_prefixes):
+                    return
             try:
                 engine.submit(text, from_voice=True, speech_latency_ms=latency)
             except ValueError as error:
-                engine.emit("voice_error", message=str(error))
+                if len(text.split()) >= 2:
+                    engine.emit("voice_error", message=str(error))
 
     try:
         model_path = os.getenv(app.state.voice_model_env)

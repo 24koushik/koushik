@@ -733,6 +733,12 @@ byId("audio-settings-btn").onclick = () => {
 };
 
 byId("tts-toggle").onchange = handle(() => post("tts", {enabled: byId("tts-toggle").checked}));
+if (byId("wake-toggle")) {
+  byId("wake-toggle").onchange = handle(() => post("listening/noise-filter", {
+    noise_gate: true,
+    require_wake_word: byId("wake-toggle").checked,
+  }));
+}
 
 byId("listen-toggle").onclick = handle(async () => {
   if (latestData?.listening) await post("listening/stop");

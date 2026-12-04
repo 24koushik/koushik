@@ -170,6 +170,9 @@ class AdbController:
     async def tap(self, x: int, y: int) -> None:
         await self.run("shell", "input", "tap", str(x), str(y))
 
+    async def tap_pair(self, sx: int, sy: int, ax: int, ay: int) -> None:
+        await self.run("shell", f"input tap {sx} {sy} && sleep 0.04 && input tap {ax} {ay}")
+
     async def swipe(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int = 150) -> None:
         await self.run(
             "shell", "input", "swipe", str(x1), str(y1), str(x2), str(y2), str(duration_ms)
@@ -201,6 +204,7 @@ class RealGameController:
         self.connected = True
         self.state_changed = asyncio.Event()
         self.slot_images = None
+        self._fg_ok_until = 0.0
         self.latest_state = GameState(
             timestamp=time(),
             match_active=False,
@@ -230,8 +234,10 @@ class RealGameController:
         if os.getenv("ALLOW_LIVE_INPUT", "0") != "1":
             raise ValueError("Live input blocked: set ALLOW_LIVE_INPUT=1 in environment to enable.")
         started = monotonic()
-        if not await self.adb.game_in_foreground():
-            raise ValueError("Clash Royale must be in the foreground.")
+        if started >= self._fg_ok_until:
+            if not await self.adb.game_in_foreground():
+                raise ValueError("Clash Royale must be in the foreground.")
+            self._fg_ok_until = monotonic() + 2.0
         if not self.live or monotonic() - started > 2:
             raise ValueError("Live input was disabled or checking the phone timed out.")
         fresh = self.latest_state
@@ -245,13 +251,16 @@ class RealGameController:
 
         prev_elixir = fresh.elixir
         prev_image = self.slot_images[slot - 1] if self.slot_images else None
-        await self.adb.tap(sx, sy)
-        await asyncio.sleep(0.06)
-        if not self.live or not self.latest_state.match_active or not self.latest_state.connected:
-            return "unconfirmed", "Card selected, but placement was held because the match or controller changed."
-        await self.adb.tap(ax, ay)
+        if hasattr(self.adb, "tap_pair"):
+            await self.adb.tap_pair(sx, sy, ax, ay)
+        else:
+            await self.adb.tap(sx, sy)
+            await asyncio.sleep(0.06)
+            if not self.live or not self.latest_state.match_active or not self.latest_state.connected:
+                return "unconfirmed", "Card selected, but placement was held because the match or controller changed."
+            await self.adb.tap(ax, ay)
         sent_at = time()
-        deadline = monotonic() + 2.5
+        deadline = monotonic() + 0.8
         while self.live:
             self.state_changed.clear()
             after = self.latest_state
