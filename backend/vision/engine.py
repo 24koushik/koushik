@@ -297,6 +297,18 @@ class VisionEngine:
             if box is not None and threshold_valid:
                 x1, y1, x2, y2 = box
                 ranked, rejection, confidence = self._match_card(frame[y1:y2, x1:x2], bank, threshold)
+                if rejection == "below_threshold":
+                    slot_h = y2 - y1
+                    for frac in (-0.05, 0.05, -0.08, 0.08):
+                        dy = round(slot_h * frac)
+                        if dy == 0 or y1 + dy < 0 or y2 + dy > height:
+                            continue
+                        alt_ranked, alt_rej, alt_conf = self._match_card(
+                            frame[y1 + dy : y2 + dy, x1:x2], bank, threshold
+                        )
+                        if alt_rej is None and alt_conf > confidence:
+                            ranked, rejection, confidence = alt_ranked, alt_rej, alt_conf
+                            break
             else:
                 ranked, confidence = [], 0.0
                 rejection = ("invalid_frame" if not valid else

@@ -24,7 +24,7 @@ from backend.controller.phone_setup import PhoneSetup
 from backend.controller.video import PhoneVideo
 from backend.core.engine import Engine
 from backend.mock.game import MockGame
-from backend.models import CalibrationConfig
+from backend.models import CalibrationConfig, Position
 from backend.vision.engine import VisionEngine
 from backend.voice.macros import load_macros, save_macros
 from backend.voice.parser import CARDS, CONTROL, ZONES, normalize
@@ -70,7 +70,7 @@ async def _vision_loop(app: FastAPI, controller: RealGameController | None = Non
     engine: Engine = app.state.engine
     if controller is None:
         controller = engine.game
-    setup = getattr(app.state, "phone_setup", None) or PhoneSetup(PREFERRED_PHONE)
+    setup = getattr(app.state, "phone_setup", None)
     vision_lock = getattr(app.state, "vision_lock", None) or asyncio.Lock()
     native = (controller.state().screen_width, controller.state().screen_height)
     video = PhoneVideo(controller.adb) if hasattr(controller, "adb") else None
@@ -105,7 +105,7 @@ async def _vision_loop(app: FastAPI, controller: RealGameController | None = Non
                 analyze_now = source != engine.capture_source or time.monotonic() - last_analysis >= analysis_interval
                 captured_at = time.time()
                 if app.state.vision is not None:
-                    battle_bounds = setup.reference["bounds"] if setup.reference else None
+                    battle_bounds = setup.reference["bounds"] if (setup and setup.reference) else None
                     async with vision_lock:
                         task = asyncio.create_task(asyncio.to_thread(
                             process_phone_frame,
@@ -139,14 +139,16 @@ async def _vision_loop(app: FastAPI, controller: RealGameController | None = Non
                 if png is not None:
                     engine.latest_frame_png = png
                     engine.latest_frame_bgr = raw_bgr
-                    engine.latest_debug_bgr = debug_bgr
-                    engine.latest_debug_png = None
+                    if debug_bgr is not None:
+                        engine.latest_debug_bgr = debug_bgr
+                        engine.latest_debug_png = None
                     engine.frame_id += 1
                 elif raw_bgr is not None:
                     engine.latest_frame_bgr = raw_bgr
                     engine.latest_frame_png = None
-                    engine.latest_debug_bgr = debug_bgr
-                    engine.latest_debug_png = None
+                    if debug_bgr is not None:
+                        engine.latest_debug_bgr = debug_bgr
+                        engine.latest_debug_png = None
                     engine.frame_id += 1
                 if state is not None:
                     resolution = native if (width > height) == (native[0] > native[1]) else native[::-1]
@@ -192,7 +194,10 @@ def process_phone_frame(vision, setup, video_frame, png, analyze_now, static_fra
 
     if static_frame and not analyze_now:
         return None, None, None, None, None, None, None
-    frame = video_frame[0].to_ndarray(format="bgr24") if video_frame else setup.decode(png)
+    if video_frame:
+        frame = video_frame[0].to_ndarray(format="bgr24")
+    else:
+        frame = setup.decode(png) if setup is not None else PhoneSetup.decode(png)
     jpeg = None
     if not static_frame:
         ok, encoded = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
@@ -200,14 +205,14 @@ def process_phone_frame(vision, setup, video_frame, png, analyze_now, static_fra
     if not analyze_now:
         return jpeg, None, None, frame, None, None, None
     start = time.monotonic()
-    match_visible = setup.match_visible(frame)
+    match_visible = setup.match_visible(frame) if setup is not None else True
     state, debug = vision.analyze_with_debug(
         frame, match_active=match_visible, draw=True, battle_bounds=battle_bounds,
     )
     if not match_visible:
         vision.elixir_history.clear()
     slot_images = None
-    if match_visible:
+    if setup is not None and match_visible:
         try:
             slot_images = [setup.sample(frame, box) for box in vision.config["slots"]]
         except ValueError:
@@ -281,6 +286,22 @@ app = FastAPI(title="AutoClashRoyale", lifespan=lifespan)
 
 class Submission(BaseModel):
     text: str = Field(min_length=1, max_length=500)
+    pointer: Position | None = None
+
+
+class PointerUpdate(BaseModel):
+    x: float = Field(ge=0, le=1)
+    y: float = Field(ge=0, le=1)
+    zone: str = "pointer"
+
+
+class TouchInput(BaseModel):
+    action: Literal["tap", "swipe"] = "tap"
+    x: float = Field(ge=0, le=1)
+    y: float = Field(ge=0, le=1)
+    x2: float | None = Field(default=None, ge=0, le=1)
+    y2: float | None = Field(default=None, ge=0, le=1)
+    duration_ms: int = Field(default=160, ge=40, le=1200)
 
 
 class Microphone(BaseModel):
@@ -619,9 +640,57 @@ async def submit(body: Submission):
     if app.state.connection_lock.locked():
         raise HTTPException(409, "Wait for the phone mode to finish changing.")
     try:
-        return {"commands": [cmd.model_dump() for cmd in app.state.engine.submit(body.text)]}
+        return {"commands": [cmd.model_dump() for cmd in app.state.engine.submit(body.text, pointer=body.pointer)]}
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
+
+
+@app.post("/api/pointer")
+async def update_pointer(body: PointerUpdate):
+    app.state.engine.pointer_position = Position(zone=body.zone or "pointer", x=body.x, y=body.y)
+    return {"pointer": app.state.engine.pointer_position.model_dump()}
+
+
+@app.post("/api/controller/touch")
+async def touch_phone(body: TouchInput):
+    engine: Engine = app.state.engine
+    if not isinstance(engine.game, RealGameController):
+        raise HTTPException(409, "Connect an Android phone or emulator before using mouse touch.")
+    st = engine.game.state()
+    if not st.connected:
+        raise HTTPException(409, "Wait for the phone screen to connect.")
+    px = round(body.x * max(1, st.screen_width - 1))
+    py = round(body.y * max(1, st.screen_height - 1))
+    if body.action == "swipe":
+        if body.x2 is None or body.y2 is None:
+            raise HTTPException(422, "Swipe requires end coordinates x2 and y2.")
+        px2 = round(body.x2 * max(1, st.screen_width - 1))
+        py2 = round(body.y2 * max(1, st.screen_height - 1))
+    else:
+        px2 = py2 = None
+
+    if engine.mode != "Live":
+        msg = (
+            f"Dry Run: would swipe ({px},{py}) -> ({px2},{py2})"
+            if body.action == "swipe"
+            else f"Dry Run: would tap phone ({px},{py})"
+        )
+        engine.emit("touch", action=body.action, x=px, y=py, x2=px2, y2=py2, live=False, message=msg)
+        return {"executed": False, "mode": engine.mode, "x": px, "y": py, "x2": px2, "y2": py2, "message": msg}
+
+    if os.getenv("ALLOW_LIVE_INPUT") != "1":
+        raise HTTPException(409, "Live touch requires ALLOW_LIVE_INPUT=1.")
+    try:
+        if body.action == "swipe":
+            await engine.game.adb.swipe(px, py, px2, py2, body.duration_ms)
+            msg = f"Swiped ({px},{py}) -> ({px2},{py2}) on phone"
+        else:
+            await engine.game.adb.tap(px, py)
+            msg = f"Tapped ({px},{py}) on phone"
+    except (RuntimeError, OSError, TimeoutError) as error:
+        raise HTTPException(502, str(error)) from error
+    engine.emit("touch", action=body.action, x=px, y=py, x2=px2, y2=py2, live=True, message=msg)
+    return {"executed": True, "mode": "Live", "x": px, "y": py, "x2": px2, "y2": py2, "message": msg}
 
 
 @app.post("/api/queue/clear")
@@ -774,32 +843,17 @@ async def start_listening(body: Microphone):
         )
         if accepted:
             try:
-                if isinstance(engine.game, RealGameController) and not (
-                    normalize(text).startswith("play ") or normalize(text) in CONTROL
-                ):
-                    raise ValueError("Start a phone deployment with “play”.")
                 engine.submit(text, from_voice=True, speech_latency_ms=latency)
             except ValueError as error:
                 engine.emit("voice_error", message=str(error))
 
-    grammar = None
-    if isinstance(engine.game, RealGameController):
-        templates = app.state.vision.templates if app.state.vision else ()
-        names = {name for name, _ in templates} or CARDS.keys()
-        grammar = sorted(
-            set(CONTROL)
-            | {"[unk]", "then", "and then", "then play", "and then play"}
-            | {
-                phrase
-                for name in names
-                for alias in [name, *CARDS[name]["aliases"]]
-                for zone in ZONES
-                for phrase in (f"play {normalize(alias)} {zone}", f"{normalize(alias)} {zone}")
-            }
-        )
     try:
+        model_path = os.getenv(app.state.voice_model_env)
+        if not model_path and app.state.voice_model_env == "VOSK_MODEL":
+            model_path = _find_vosk_model()
+        voice.on_level = lambda level: setattr(engine, "mic_level", level)
         voice.listen(
-            os.getenv(app.state.voice_model_env),
+            model_path,
             body.device,
             transcription,
             lambda message: engine.emit("voice_error", message=message),

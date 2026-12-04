@@ -55,6 +55,7 @@ RELATIVE_OFFSETS = {
     "bit lower": (0.0, 0.08),
     "further back": (0.0, 0.08),
 }
+POINTER_ZONES = {"here", "there", "pointer", "mouse", "cursor", "this spot"}
 
 
 def match_card(spoken: str, min_score: float = 0.80, min_margin: float = 0.08) -> tuple[str, float]:
@@ -81,12 +82,33 @@ def match_card(spoken: str, min_score: float = 0.80, min_margin: float = 0.08) -
 
 GRID_ROWS = "ABCDEFGH"
 GRID_COLS = 6
+ROW_WORDS = {
+    "a": "A",
+    "b": "B",
+    "be": "B",
+    "bee": "B",
+    "c": "C",
+    "see": "C",
+    "sea": "C",
+    "d": "D",
+    "dee": "D",
+    "e": "E",
+    "ee": "E",
+    "f": "F",
+    "ef": "F",
+    "g": "G",
+    "gee": "G",
+    "h": "H",
+    "aitch": "H",
+}
 NUMBER_WORDS = {
     "one": "1",
+    "won": "1",
     "two": "2",
     "to": "2",
     "too": "2",
     "three": "3",
+    "tree": "3",
     "four": "4",
     "for": "4",
     "five": "5",
@@ -102,17 +124,17 @@ def grid_to_xy(label: str) -> tuple[float, float]:
 
 
 def _extract_grid(words: list[str]) -> tuple[str, list[str]] | None:
-    """Match trailing '<row><col>' or '<row> <col>' (including spoken numbers) from words."""
+    """Match trailing '<row><col>' or '<row> <col>' (including spoken numbers/letters) from words."""
     if not words:
         return None
     last = NUMBER_WORDS.get(words[-1], words[-1])
     if len(last) == 2 and last[0].upper() in GRID_ROWS and last[1] in "123456":
         return last.upper(), words[:-1]
     if len(words) >= 2:
-        row = words[-2]
+        row = ROW_WORDS.get(words[-2].lower())
         col = NUMBER_WORDS.get(words[-1], words[-1])
-        if len(row) == 1 and row.upper() in GRID_ROWS and col in {"1", "2", "3", "4", "5", "6"}:
-            return f"{row.upper()}{col}", words[:-2]
+        if row is not None and col in {"1", "2", "3", "4", "5", "6"}:
+            return f"{row}{col}", words[:-2]
     return None
 
 
@@ -134,6 +156,7 @@ def _split_clauses(text: str) -> list[str]:
                 _extract_grid(buf_words) is not None
                 or any(buf_clean.endswith(" " + z) for z in ZONES)
                 or any(buf_clean.endswith(" " + r) for r in RELATIVE_OFFSETS)
+                or any(buf_clean.endswith(" " + p) for p in POINTER_ZONES)
             )
             if has_zone:
                 clauses.append(buf)
@@ -145,7 +168,11 @@ def _split_clauses(text: str) -> list[str]:
     return clauses
 
 
-def parse(text: str, previous_position: Position | None = None) -> list[Command]:
+def parse(
+    text: str,
+    previous_position: Position | None = None,
+    pointer_position: Position | None = None,
+) -> list[Command]:
     """Parse natural-language deployment text into an ordered list of Command objects."""
     commands: list[Command] = []
     for clause in _split_clauses(expand_macros(text)):
@@ -162,25 +189,40 @@ def parse(text: str, previous_position: Position | None = None) -> list[Command]
             x, y = grid_to_xy(zone)
         else:
             cleaned = " ".join(word for word in words if word not in FILLER)
+            all_zones = ZONES.keys() | RELATIVE_OFFSETS.keys() | POINTER_ZONES
             zone = next(
-                (name for name in sorted(ZONES.keys() | RELATIVE_OFFSETS.keys(), key=len, reverse=True) if cleaned.endswith(" " + name)),
+                (name for name in sorted(all_zones, key=len, reverse=True) if cleaned.endswith(" " + name)),
                 None,
             )
             if zone is None:
-                raise ValueError("Specify a supported placement for each card.")
-            spoken = cleaned[: -(len(zone) + 1)].strip()
-            if not spoken:
-                raise ValueError("Specify a card name before the placement.")
-            card, confidence = match_card(spoken)
-            if zone in RELATIVE_OFFSETS:
-                if previous_position is None:
-                    raise ValueError("Use an absolute placement before a relative placement.")
-                dx, dy = RELATIVE_OFFSETS[zone]
-                x = max(0.0, min(1.0, previous_position.x + dx))
-                y = max(0.0, min(1.0, previous_position.y + dy))
-                zone = f"relative {zone}"
+                if pointer_position is not None and cleaned:
+                    try:
+                        card, confidence = match_card(cleaned)
+                    except ValueError:
+                        raise ValueError("Specify a supported placement for each card.")
+                    x, y = pointer_position.x, pointer_position.y
+                    zone = pointer_position.zone if pointer_position.zone not in ("", "pointer") else "pointer"
+                else:
+                    raise ValueError("Specify a supported placement for each card.")
             else:
-                x, y = ZONES[zone]
+                spoken = cleaned[: -(len(zone) + 1)].strip()
+                if not spoken:
+                    raise ValueError("Specify a card name before the placement.")
+                card, confidence = match_card(spoken)
+                if zone in POINTER_ZONES:
+                    if pointer_position is None:
+                        raise ValueError("Move the mouse pointer over the arena before deploying at pointer.")
+                    x, y = pointer_position.x, pointer_position.y
+                    zone = pointer_position.zone if pointer_position.zone not in ("", "pointer") else "pointer"
+                elif zone in RELATIVE_OFFSETS:
+                    if previous_position is None:
+                        raise ValueError("Use an absolute placement before a relative placement.")
+                    dx, dy = RELATIVE_OFFSETS[zone]
+                    x = max(0.0, min(1.0, previous_position.x + dx))
+                    y = max(0.0, min(1.0, previous_position.y + dy))
+                    zone = f"relative {zone}"
+                else:
+                    x, y = ZONES[zone]
         previous_position = Position(zone=zone, x=x, y=y)
         commands.append(
             Command(

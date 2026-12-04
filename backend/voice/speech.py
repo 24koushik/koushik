@@ -1,8 +1,10 @@
 import asyncio
 import json
+import math
 import os
 import queue
 import threading
+from array import array
 from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic
@@ -74,8 +76,11 @@ class MicrophoneSpeech:
         self._ptt = mode == "ptt"
         self._active = False
         self.shutdown.clear()
+        on_level = getattr(self, "on_level", None)
+        last_level = 0.0
 
         def callback(indata, frames, timing, status):
+            nonlocal last_level
             with self._gate:
                 if self.shutdown.is_set() or (self._ptt and not self._active):
                     return
@@ -83,7 +88,15 @@ class MicrophoneSpeech:
                     self.shutdown.set()
                     loop.call_soon_threadsafe(on_error, "Microphone processing could not keep up.")
                     return
-                self._audio.put_nowait(bytes(indata))
+                raw = bytes(indata)
+                if on_level is not None:
+                    now = monotonic()
+                    if now - last_level >= 0.09:
+                        samples = array("h", raw)
+                        rms = math.sqrt(sum(v * v for v in samples) / max(1, len(samples)))
+                        loop.call_soon_threadsafe(on_level, min(100, round(rms / 65)))
+                        last_level = now
+                self._audio.put_nowait(raw)
 
         def emit(text, final, confidence, started):
             if text and not self.shutdown.is_set():
@@ -109,6 +122,9 @@ class MicrophoneSpeech:
                         recognize(item)
             except Exception as error:
                 loop.call_soon_threadsafe(on_error, str(error))
+            finally:
+                if on_level is not None:
+                    loop.call_soon_threadsafe(on_level, 0)
 
         self.thread = threading.Thread(target=run, daemon=True)
         self.thread.start()
@@ -128,7 +144,10 @@ def build_domain_grammar() -> str:
     from backend.voice.macros import load_macros
     from backend.voice.parser import CARDS, CONTROL, FILLER, RELATIVE_OFFSETS, ZONES, normalize
 
-    phrases: set[str] = {"then", "and", "my", "our", "enemy", "own", "[unk]"}
+    phrases: set[str] = {
+        "then", "and", "my", "our", "enemy", "own", "[unk]",
+        "here", "there", "pointer", "mouse", "cursor", "this spot", "at pointer", "at mouse",
+    }
     for name, details in CARDS.items():
         for alias in [name, *details.get("aliases", [])]:
             norm = normalize(alias)
@@ -156,6 +175,7 @@ def build_domain_grammar() -> str:
         for num_word in ("one", "two", "three", "four", "five", "six"):
             phrases.add(num_word)
             phrases.add(f"{row} {num_word}")
+    phrases.update({"be", "bee", "see", "sea", "dee", "ee", "ef", "gee", "aitch", "won", "tree"})
     return json.dumps(sorted(phrases))
 
 

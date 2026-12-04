@@ -82,3 +82,29 @@ def test_grid_coordinates_and_spoken_numbers():
     assert len(chained) == 2
     assert (chained[0].card, chained[0].position.zone) == ("Valkyrie", "E3")
     assert (chained[1].card, chained[1].position.zone) == ("Fireball", "B5")
+
+
+def test_pointer_target_resolution():
+    from backend.models import Position
+
+    pointer = Position(zone="E4", x=0.5833, y=0.5625)
+    cmds = parse("play knight here", pointer_position=pointer)
+    assert len(cmds) == 1
+    assert cmds[0].card == "Knight"
+    assert cmds[0].position.zone == "E4"
+    assert cmds[0].position.x == pointer.x
+    assert cmds[0].position.y == pointer.y
+
+    # Bare card name uses active mouse pointer when pointer_position is set
+    bare = parse("fire ball", pointer_position=pointer)
+    assert len(bare) == 1
+    assert bare[0].card == "Fireball"
+    assert bare[0].position.zone == "E4"
+
+    # Spoken letter homophones and numbers for Vosk grid commands
+    assert parse("fire ball a four")[0].position.zone == "A4"
+    assert parse("knight be three")[0].position.zone == "B3"
+    assert parse("archers see four")[0].position.zone == "C4"
+
+    with pytest.raises(ValueError, match="mouse pointer"):
+        parse("play knight here")
