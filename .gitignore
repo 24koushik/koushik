@@ -1,9 +1,36 @@
+# Environments & dependencies
 .venv/
+venv/
+env/
+
+# Python caches & test artifacts
 __pycache__/
+*.py[cod]
+*$py.class
 .pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Local secrets & runtime overrides
 .env
+.env.*
+!.env.example
+*.local.json
+*.tmp
+*.log
+
+# Local models, captured frames & taught templates
 assets/models/
 assets/screenshots/
 assets/cards/
 data/calibration.local.json
 data/phone.local.json
+
+# Scratch notes & OS/editor clutter
+merge2.md
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
