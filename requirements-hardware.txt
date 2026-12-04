@@ -1,4 +1,4 @@
--r requirements.txt
+-r requirements.t
 vosk>=0.3.45,<0.4
 sounddevice>=0.4.7,<1
 opencv-python>=4.9,<5
