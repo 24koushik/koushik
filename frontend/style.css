@@ -137,9 +137,14 @@ main.expanded-screen #arena.phone-mode {
 .tower.right-t { left: 77%; }
 .tower.king-t { left: 50%; top: 90%; width: 32px; height: 32px; }
 
-#capture, #markers, #arena-grid { position: absolute; inset: 0; width: 100%; height: 100%; }
+#capture, #markers { position: absolute; inset: 0; width: 100%; height: 100%; }
 #markers { pointer-events: none; z-index: 3; }
 #arena-grid {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
   display: grid;
   grid-template-columns: repeat(6, 1fr);
   grid-template-rows: repeat(8, 1fr);

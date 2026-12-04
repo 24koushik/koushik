@@ -394,7 +394,27 @@ function imageBoxRect(img, container) {
   return {left: (cw - width) / 2, top: (ch - height) / 2, width, height};
 }
 
+function positionArenaGrid(data) {
+  const grid = byId("arena-grid");
+  if (!grid) return;
+  const phoneMode = data.mode !== "Simulation";
+  if (phoneMode && data.frame_available && data.calibration?.arena) {
+    const arena = data.calibration.arena;
+    const rect = imageBoxRect(byId("capture"), byId("arena"));
+    grid.style.left = (rect.left + arena[0] * rect.width) + "px";
+    grid.style.top = (rect.top + arena[1] * rect.height) + "px";
+    grid.style.width = ((arena[2] - arena[0]) * rect.width) + "px";
+    grid.style.height = ((arena[3] - arena[1]) * rect.height) + "px";
+  } else {
+    grid.style.left = "0";
+    grid.style.top = "0";
+    grid.style.width = "100%";
+    grid.style.height = "100%";
+  }
+}
+
 function renderMarkers(data) {
+  positionArenaGrid(data);
   const phoneMode = data.mode !== "Simulation";
   const markersEl = byId("markers");
   if (phoneMode && (!byId("show-phone-markers").checked || !data.frame_available || !data.calibration?.arena)) {
