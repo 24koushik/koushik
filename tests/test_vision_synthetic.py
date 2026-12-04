@@ -352,5 +352,6 @@ def test_backend_vision_loop_publishes_synthetic_frame(calibrated_vision):
     ]
     assert state.elixir == 5 and engine.frame_id == 1 and engine.controller_error is None
     assert engine.vision_ms >= 0
-    image = cv2.imdecode(np.frombuffer(engine.latest_debug_png, np.uint8), cv2.IMREAD_COLOR)
+    debug_bytes = engine.latest_debug_png or engine.latest_debug_jpeg
+    image = cv2.imdecode(np.frombuffer(debug_bytes, np.uint8), cv2.IMREAD_COLOR)
     assert image.shape == frame.shape and not np.array_equal(image, frame)

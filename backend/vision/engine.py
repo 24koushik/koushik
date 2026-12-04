@@ -92,6 +92,28 @@ class VisionEngine:
         slots = config.get("slots")
         return slots[index] if isinstance(slots, (list, tuple)) and index < len(slots) else None
 
+    def template_counts(self) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for name, _ in self.templates:
+            counts[name] = counts.get(name, 0) + 1
+        return counts
+
+    def delete_templates(self, card_name: str) -> int:
+        if card_name not in CARDS:
+            raise ValueError(f"Unknown card: {card_name}")
+        card_dir = self.template_root / card_name
+        removed = 0
+        if card_dir.exists():
+            for path in card_dir.glob("*.png"):
+                path.unlink()
+                removed += 1
+            try:
+                card_dir.rmdir()
+            except OSError:
+                pass
+        self.reload_templates()
+        return removed
+
     def register_template(self, frame, slot_index: int, card_name: str, filename: str = "template.png") -> Path:
         """Crop a hand slot from a gameplay frame and save it as a card template."""
         if card_name not in CARDS:
@@ -123,8 +145,21 @@ class VisionEngine:
         state, _ = self.analyze_with_debug(frame, match_active=match_active, draw=False)
         return state
 
-    def analyze_with_debug(self, frame, *, match_active: bool = True, draw: bool = True):
-        return self._analyze(frame, match_active, draw)
+    def analyze_with_debug(
+        self,
+        frame,
+        *,
+        match_active: bool = True,
+        draw: bool = True,
+        battle_bounds: list[float] | None = None,
+    ):
+        state, debug_img = self._analyze(frame, match_active, draw)
+        if debug_img is not None and battle_bounds:
+            box = self._bounds_pixels(battle_bounds, debug_img.shape[1], debug_img.shape[0])
+            if box is not None:
+                bcolor = (240, 210, 60) if match_active else (100, 140, 255)
+                self._overlay(debug_img, box, "HUD: Battle" if match_active else "HUD: Idle", bcolor)
+        return state, debug_img
 
     def diagnose(self, frame, *, match_active: bool = True):
         """Return state, annotated frame, and per-region measurements."""

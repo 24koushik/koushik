@@ -2,7 +2,7 @@
 
 **Team Import Winners** · Clash of Commits (VIT Chennai, Dec 4–5, 2026) · Problem Statement **PS-AI-01**
 
-An ultra-fast, completely local, hands-free AI controller for Clash Royale that recognizes natural voice commands, tracks elixir and hand cards via computer vision, maps arena coordinates, and executes actions through an Android emulator over ADB.
+A local, hands-free controller for Clash Royale that recognizes voice commands, tracks elixir and hand cards, maps arena coordinates, and uses ADB to preview and control an Android phone or emulator.
 
 ## Quick Start (Windows)
 
@@ -21,6 +21,15 @@ setup.bat hardware
 start.bat
 ```
 Open **http://127.0.0.1:8000** in your browser.
+
+### Connect a real Android phone
+
+1. Enable USB debugging, connect with a data cable, and approve the prompt on the unlocked phone.
+2. In **Android Phone**, click **Refresh**, select the phone by model, and click **Connect phone** in **Dry Run**. The **Phone Screen** panel shows continuous USB video when scrcpy is available. It retries the selected phone after a connection drop and falls back to screenshots while restoring video. **Show detection overlay** switches to annotated snapshots.
+3. For voice testing, open an authorized battle test environment. Under **Calibrate phone and teach cards**, freeze a frame and save the arena bounds, all four card slots, the elixir track, and a small static battle-only HUD detail. Teach the card(s) visible in the frozen slots. Phone calibration and examples are stored locally.
+4. Click **Start listening** and say a command such as “play knight left bridge.” Dry Run reports the mapped taps while leaving the phone untouched. Actual touches require `ALLOW_LIVE_INPUT=1` and choosing **Live**, after calibration in the authorized environment.
+
+Set `ADB` to the path of `adb.exe` or have it on `PATH`. For continuous video, put the scrcpy **5.0.1** server beside ADB or set `SCRCPY_SERVER_PATH` to the server file. In the hackathon workspace, `start.bat` can reuse the adjacent portable scrcpy bundle and extracted offline model.
 
 ### 3. Run Tests
 ```bat

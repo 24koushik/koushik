@@ -69,17 +69,26 @@ class Engine:
         # Live controller / vision telemetry
         self.latest_frame_png: bytes | None = None
         self.latest_debug_png: bytes | None = None
+        self.latest_frame_bgr = None
+        self.latest_debug_bgr = None
+        self.latest_preview_jpeg: bytes | None = None
+        self.latest_debug_jpeg: bytes | None = None
+        self.preview_version = 0
+        self.debug_version = 0
+        self.preview_condition = asyncio.Condition()
+        self.capture_source: str | None = None
         self.frame_id = 0
         self.vision_ms: float | None = None
         self.capture_ms: float | None = None
         self.capture_fps: float | None = None
         self.controller_error: str | None = None
+        self.mic_level: int = 0
 
     def emit(self, kind: str, **data) -> None:
         self.sequence += 1
         self.events.append({"sequence": self.sequence, "type": kind, **data})
 
-    def submit(self, text: str, from_voice: bool = False) -> list[Command]:
+    def submit(self, text: str, from_voice: bool = False, speech_latency_ms: float = 0.0) -> list[Command]:
         normalized = normalize(text)
         control = CONTROL.get(normalized)
         if control:
@@ -108,7 +117,7 @@ class Engine:
             raise ValueError("The queue is full.")
         self.previous_position = commands[-1].position
         self.emit("parsed", latency_ms=parse_ms, count=len(commands))
-        self.pending.extend((command, start) for command in commands)
+        self.pending.extend((command, start - speech_latency_ms / 1000) for command in commands)
         if self.worker is None or self.worker.done():
             self.worker = asyncio.create_task(self.run())
         return commands
@@ -180,11 +189,16 @@ class Engine:
                     slot,
                     (monotonic() - execution) * 1000,
                 )
+                if status == "unconfirmed":
+                    self.clear()
             except InsufficientElixirError as error:
                 self.record(command, start, "rejected", str(error))
                 self.announce("Not enough elixir")
             except ValueError as error:
                 self.record(command, start, "rejected", str(error))
+            except (OSError, RuntimeError, TimeoutError) as error:
+                self.record(command, start, "failed", str(error))
+                self.clear()
             except asyncio.CancelledError:
                 self.record(command, start, "cancelled", "Emergency stop.")
                 raise

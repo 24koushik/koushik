@@ -22,9 +22,11 @@
   <main>
     <section class="arena-panel">
       <div class="section-title">
-        <h2>Live Arena <span id="mode" class="sub-label">Simulation</span></h2>
-        <div class="actions">
-          <button type="button" id="toggle-grid" class="preset">Grid: On</button>
+        <h2 id="feed-heading">Live Arena <span id="mode" class="sub-label">Simulation</span></h2>
+        <div class="screen-toolbar">
+          <span id="stream-pill" class="stream-pill" hidden></span>
+          <button type="button" id="toggle-grid" class="mini-btn">Grid: On</button>
+          <button id="expand-screen" type="button" class="mini-btn">Expand</button>
           <span id="state-updated" class="muted"></span>
         </div>
       </div>
@@ -35,9 +37,14 @@
         <div class="tower own left-t" title="Own Left Princess Tower"></div>
         <div class="tower own right-t" title="Own Right Princess Tower"></div>
         <div class="tower own king-t" title="Own King Tower"></div>
-        <img id="capture" alt="Latest emulator screenshot" hidden>
+        <img id="capture" alt="Live Android phone screen" hidden>
+        <p id="feed-placeholder" hidden>Waiting for the phone screen…</p>
         <div id="arena-grid"></div>
         <div id="markers"></div>
+      </div>
+      <div class="feed-toggles" id="feed-toggles" hidden>
+        <label class="muted"><input type="checkbox" id="debug-feed"> Show detection overlay</label>
+        <label class="muted"><input type="checkbox" id="show-phone-markers" checked> Show tap targets</label>
       </div>
       <div id="hand"></div>
       <div class="elixir">
@@ -47,6 +54,72 @@
     </section>
 
     <div class="stack">
+      <section>
+        <div class="section-title">
+          <h2>Android Phone / Emulator</h2>
+          <span id="phone-badge" class="sub-label">No phone connected</span>
+        </div>
+        <form id="controller" class="actions">
+          <select id="device" aria-label="Android device" required><option value="">Select device</option></select>
+          <select id="target-mode" aria-label="Controller mode">
+            <option value="Dry Run">Dry Run</option>
+            <option value="Live">Live</option>
+          </select>
+          <button type="submit">Connect phone</button>
+          <button type="button" id="disconnect">Disconnect</button>
+          <button type="button" id="refresh">Refresh</button>
+        </form>
+        <form id="adb-connect-form" class="actions adb-connect-row">
+          <input id="adb-address" placeholder="127.0.0.1:5555 (Emulator / Wireless ADB)" aria-label="Emulator or wireless ADB address">
+          <button type="submit" class="secondary">ADB Connect</button>
+        </form>
+        <p id="devices-status" class="muted"></p>
+        <p id="live-gate-hint" class="muted" hidden></p>
+        <details id="phone-setup">
+          <summary>Calibrate phone and teach cards</summary>
+          <p class="muted">Open an active battle screen, connect in Dry Run, then freeze a frame to verify or calibrate regions.</p>
+          <div id="calibration-checklist" class="checklist"></div>
+          <div class="actions">
+            <button id="freeze-frame" type="button">Freeze phone frame</button>
+            <button id="close-frame" type="button" class="secondary" hidden>Close frame</button>
+            <button id="reset-calibration" type="button" class="secondary">Reset defaults</button>
+          </div>
+          <div id="calibration-controls" hidden>
+            <div class="actions">
+              <label>Calibration tool
+                <select id="calibration-region">
+                  <option value="arena">Drag: Playable arena</option>
+                  <option value="card-row">Drag: Card row (auto-split 4 slots)</option>
+                  <option value="slot-1">Drag: Hand slot 1</option>
+                  <option value="slot-2">Drag: Hand slot 2</option>
+                  <option value="slot-3">Drag: Hand slot 3</option>
+                  <option value="slot-4">Drag: Hand slot 4</option>
+                  <option value="elixir">Drag: Full elixir track</option>
+                  <option value="elixir-color">Click: Sample filled elixir color</option>
+                  <option value="battle">Drag: Static battle HUD detail</option>
+                </select>
+              </label>
+              <button id="save-region" type="button" disabled>Save region</button>
+            </div>
+            <div id="calibration-image">
+              <img id="frozen-frame" alt="Frozen phone screen for calibration" draggable="false">
+              <div id="calibration-overlays"></div>
+              <div id="selection-box" hidden></div>
+            </div>
+            <form id="teach-card" class="actions">
+              <select id="teach-slot" aria-label="Card slot">
+                <option value="1">Slot 1</option><option value="2">Slot 2</option>
+                <option value="3">Slot 3</option><option value="4">Slot 4</option>
+              </select>
+              <select id="teach-name" aria-label="Card to teach" required></select>
+              <button type="submit">Teach card from slot</button>
+            </form>
+          </div>
+          <div id="taught-cards" class="taught-cards"></div>
+          <p id="calibration-status" class="muted" aria-live="polite"></p>
+        </details>
+      </section>
+
       <section>
         <h2>Voice &amp; Command Input</h2>
         <form id="command">
@@ -67,8 +140,12 @@
           <select id="mic" aria-label="Microphone"><option value="">Default microphone</option></select>
           <button id="listen" type="button">Start listening</button>
           <button id="ptt" type="button">Hold to Talk</button>
-          <button id="mute" type="button">Stop listening</button>
+          <button id="mute" type="button" disabled>Stop listening</button>
           <label class="inline-check"><input type="checkbox" id="tts-toggle"> TTS</label>
+        </div>
+        <div class="mic-meter-row">
+          <span class="muted">Mic level</span>
+          <progress id="mic-level" max="100" value="0"></progress>
         </div>
         <p id="transcript" aria-live="polite" class="muted"></p>
         <p id="error" role="alert"></p>
@@ -88,7 +165,7 @@
         <div id="metrics-grid" class="metrics-grid"></div>
       </section>
 
-      <section>
+      <section id="simulation-section">
         <h2>Simulation Controls</h2>
         <form id="simulation" class="actions">
           <label><input type="checkbox" id="active" checked> Match active</label>
@@ -97,25 +174,9 @@
           <button type="submit">Apply</button>
         </form>
       </section>
-
-      <section>
-        <h2>Emulator &amp; ADB Controller</h2>
-        <form id="controller" class="actions">
-          <select id="device" aria-label="ADB device"><option value="">Select device</option></select>
-          <select id="target-mode" aria-label="Controller mode">
-            <option value="Dry Run">Dry Run</option>
-            <option value="Live">Live</option>
-          </select>
-          <button type="submit">Connect</button>
-          <button type="button" id="disconnect">Simulation</button>
-          <button type="button" id="refresh">Refresh</button>
-        </form>
-        <p id="devices-status" class="muted"></p>
-      </section>
-
       <section>
         <details>
-          <summary><strong>Calibration &amp; Event Log</strong></summary>
+          <summary><strong>Calibration JSON &amp; Event Log</strong></summary>
           <div class="calib-wrap">
             <label for="calib-json">Calibration JSON (<code>data/calibration.json</code>)</label>
             <textarea id="calib-json" rows="5"></textarea>

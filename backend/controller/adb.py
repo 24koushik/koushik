@@ -2,18 +2,22 @@ import asyncio
 import json
 import os
 import shutil
+import subprocess
 from pathlib import Path
-from time import time
+from time import monotonic, time
 
 from backend.models import CalibrationConfig, GameState, HandCard, Position
 
 DATA_DIR = Path(__file__).resolve().parents[2] / "data"
 CALIBRATION_PATH = DATA_DIR / "calibration.json"
+LOCAL_CALIBRATION_PATH = DATA_DIR / "calibration.local.json"
+GAME_PACKAGE = "com.supercell.clashroyale"
 
 
 def load_calibration() -> dict:
-    if CALIBRATION_PATH.is_file():
-        return json.loads(CALIBRATION_PATH.read_text(encoding="utf-8"))
+    for path in (LOCAL_CALIBRATION_PATH, CALIBRATION_PATH):
+        if path.is_file():
+            return json.loads(path.read_text(encoding="utf-8"))
     return CalibrationConfig(
         arena=[0.06, 0.12, 0.94, 0.78],
         slots=[
@@ -26,9 +30,20 @@ def load_calibration() -> dict:
     ).model_dump()
 
 
+def reset_calibration() -> dict:
+    if LOCAL_CALIBRATION_PATH.is_file():
+        LOCAL_CALIBRATION_PATH.unlink()
+    return load_calibration()
+
+
 def save_calibration(config: CalibrationConfig) -> dict:
     data = config.model_dump()
-    CALIBRATION_PATH.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    for bounds in [data["arena"], *data["slots"], data["elixir"]]:
+        if len(bounds) != 4 or not (0 <= bounds[0] < bounds[2] <= 1 and 0 <= bounds[1] < bounds[3] <= 1):
+            raise ValueError("Every calibration region must be a non-empty rectangle inside the phone frame.")
+    temp = LOCAL_CALIBRATION_PATH.with_suffix(".tmp")
+    temp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    temp.replace(LOCAL_CALIBRATION_PATH)
     return data
 
 
@@ -37,12 +52,12 @@ class AdbController:
 
     def __init__(self, serial: str | None = None, executable: str | None = None):
         self.serial = serial
-        self.executable = executable or shutil.which("adb")
+        self.executable = executable or os.getenv("ADB") or shutil.which("adb")
 
     def is_installed(self) -> bool:
         return bool(self.executable)
 
-    async def run(self, *args: str, selected: bool = True) -> bytes:
+    async def run(self, *args: str, selected: bool = True, timeout: float = 5) -> bytes:
         if not self.executable:
             raise RuntimeError("ADB is missing. Add Android platform-tools to PATH.")
         if selected and not self.serial:
@@ -54,37 +69,64 @@ class AdbController:
             *args,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         try:
-            stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=5)
-        except (TimeoutError, asyncio.CancelledError):
+            stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
+        except (TimeoutError, asyncio.CancelledError) as error:
             if process.returncode is None:
-                process.kill()
-            await process.wait()
+                try:
+                    process.kill()
+                except ProcessLookupError:
+                    pass
+            await process.communicate()
+            if isinstance(error, TimeoutError):
+                raise TimeoutError(f"ADB {args[0]} timed out after {timeout:g} seconds.") from error
             raise
         if process.returncode:
             raise RuntimeError(stderr.decode(errors="replace").strip() or "ADB command failed.")
         return stdout
 
+    async def start_server(self) -> None:
+        await self.run("start-server", selected=False, timeout=20)
+
     async def devices(self) -> list[dict[str, str]]:
-        output = await self.run("devices", selected=False)
-        return [
-            dict(zip(("serial", "status"), row.split()[:2]))
-            for row in output.decode(errors="replace").splitlines()[1:]
-            if len(row.split()) >= 2
-        ]
+        try:
+            output = await self.run("devices", "-l", selected=False)
+        except (RuntimeError, TimeoutError) as error:
+            if not isinstance(error, TimeoutError) and "protocol fault" not in str(error):
+                raise
+            await self.start_server()
+            output = await self.run("devices", "-l", selected=False)
+        devices = []
+        for row in output.decode(errors="replace").splitlines()[1:]:
+            fields = row.split()
+            if len(fields) < 2:
+                continue
+            serial, status, *properties = fields
+            metadata = dict(field.split(":", 1) for field in properties if ":" in field)
+            devices.append({"serial": serial, "status": status, "model": metadata.get("model", "").replace("_", " ")})
+        return devices
 
     async def connect(self, address: str) -> str:
         return (await self.run("connect", address, selected=False)).decode(errors="replace").strip()
 
     async def screen_size(self) -> tuple[int, int]:
         output = (await self.run("shell", "wm", "size")).decode(errors="replace")
-        for line in output.splitlines():
+        for line in reversed(output.splitlines()):
             if ":" in line and "x" in line:
                 dims = line.split(":")[-1].strip().split("x")
                 if len(dims) == 2 and dims[0].isdigit() and dims[1].isdigit():
                     return int(dims[0]), int(dims[1])
         raise RuntimeError(f"Could not parse screen size from: {output}")
+
+    async def game_in_foreground(self) -> bool:
+        details = (await self.run("shell", "dumpsys", "activity", "activities")).decode(errors="replace")
+        return any(
+            GAME_PACKAGE + "/" in line
+            for line in details.splitlines()
+            if "topResumedActivity" in line or "mResumedActivity" in line or "ResumedActivity" in line
+        )
 
     async def capture(self) -> bytes:
         output = await self.run("exec-out", "screencap", "-p")
@@ -124,6 +166,8 @@ class RealGameController:
         self.calibration = calibration
         self.live = live
         self.connected = True
+        self.state_changed = asyncio.Event()
+        self.slot_images = None
         self.latest_state = GameState(
             timestamp=time(),
             match_active=False,
@@ -139,6 +183,11 @@ class RealGameController:
     def state(self) -> GameState:
         return self.latest_state
 
+    def publish(self, state: GameState, slot_images=None) -> None:
+        self.latest_state = state
+        self.slot_images = slot_images
+        self.state_changed.set()
+
     async def deploy(self, slot: int, position: Position) -> tuple[str, str]:
         st = self.latest_state
         sx, sy = slot_center(slot, self.calibration["slots"], st.screen_width, st.screen_height)
@@ -147,15 +196,50 @@ class RealGameController:
             return "input_sent", f"Dry Run: would tap slot {slot} ({sx},{sy}) then ({ax},{ay})."
         if os.getenv("ALLOW_LIVE_INPUT", "0") != "1":
             raise ValueError("Live input blocked: set ALLOW_LIVE_INPUT=1 in environment to enable.")
-
-        prev_elixir = st.elixir
+        started = monotonic()
+        if not await self.adb.game_in_foreground():
+            raise ValueError("Clash Royale must be in the foreground.")
+        if not self.live or monotonic() - started > 2:
+            raise ValueError("Live input was disabled or checking the phone timed out.")
+        fresh = self.latest_state
         prev_card = st.hand[slot - 1].card
+        cost = st.hand[slot - 1].cost or 0
+        if (not fresh.match_active or not fresh.connected or time() - fresh.timestamp > 2
+                or fresh.hand[slot - 1].card != prev_card or fresh.hand[slot - 1].confidence < 0.85
+                or fresh.elixir < cost or fresh.elixir_confidence < 0.8
+                or (fresh.screen_width, fresh.screen_height) != (st.screen_width, st.screen_height)):
+            raise ValueError("The phone state changed before input. Repeat the command.")
+
+        prev_elixir = fresh.elixir
+        prev_image = self.slot_images[slot - 1] if self.slot_images else None
         await self.adb.tap(sx, sy)
         await asyncio.sleep(0.06)
+        if not self.live or not self.latest_state.match_active or not self.latest_state.connected:
+            return "unconfirmed", "Card selected, but placement was held because the match or controller changed."
         await self.adb.tap(ax, ay)
-        await asyncio.sleep(0.25)
+        sent_at = time()
+        deadline = monotonic() + 2.5
+        while self.live:
+            self.state_changed.clear()
+            after = self.latest_state
+            after_card = after.hand[slot - 1].card
+            if after.timestamp >= sent_at and after.connected and after.match_active:
+                known_rotation = bool(after_card and after_card != prev_card)
+                dropped = after.elixir_confidence >= 0.8 and after.elixir <= prev_elixir - max(1, cost - 1)
+                changed_image = False
+                if dropped and not after_card and prev_image is not None and self.slot_images:
+                    import cv2
 
-        after = self.latest_state
-        if after.hand[slot - 1].card != prev_card or after.elixir < prev_elixir - 0.5:
-            return "success", f"Deployed slot {slot} at ({ax},{ay})."
-        return "unconfirmed", f"Input sent to ({ax},{ay}); awaiting CV confirmation."
+                    replacement = self.slot_images[slot - 1]
+                    similarity = cv2.matchTemplate(replacement, prev_image, cv2.TM_CCOEFF_NORMED)[0, 0]
+                    changed_image = replacement.std() >= 12 and similarity < 0.65
+                if (cost == 0 and known_rotation) or (dropped and (known_rotation or changed_image)):
+                    return "success", f"Verified slot {slot} at ({ax},{ay}) by card rotation and elixir."
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                break
+            try:
+                await asyncio.wait_for(self.state_changed.wait(), timeout=remaining)
+            except TimeoutError:
+                break
+        return "unconfirmed", f"Input sent to ({ax},{ay}); card rotation and elixir were not both confirmed."

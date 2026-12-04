@@ -1,0 +1,148 @@
+"""Read-only scrcpy 5.0.1 video over the selected device's ADB tunnel."""
+import asyncio
+import os
+import secrets
+import struct
+import subprocess
+import time
+from pathlib import Path
+
+SCRCPY_VERSION = "5.0.1"
+SESSION = 1 << 63
+CONFIG = 1 << 62
+
+
+class PhoneVideo:
+    def __init__(self, adb):
+        self.adb = adb
+        self.frame = None
+        self.sequence = 0
+        self.changed = asyncio.Event()
+        self.error = None
+
+    def server_path(self):
+        configured = os.getenv("SCRCPY_SERVER_PATH")
+        if configured:
+            return Path(configured)
+        return Path(self.adb.executable).parent / "scrcpy-server" if self.adb.executable else None
+
+    async def wait_for_frame(self, after, timeout):
+        if self.sequence == after:
+            self.changed.clear()
+            await asyncio.wait_for(self.changed.wait(), timeout)
+        return self.sequence, self.frame
+
+    async def run(self):
+        try:
+            import av
+        except ImportError:
+            self.error = "Install PyAV to enable continuous USB video."
+            return
+        server = self.server_path()
+        if server is None or not server.is_file():
+            self.error = "Set SCRCPY_SERVER_PATH to the scrcpy 5.0.1 server to enable continuous video."
+            return
+        while True:
+            try:
+                await self.read_stream(av, server)
+            except (OSError, ValueError, RuntimeError, EOFError, TimeoutError, av.error.FFmpegError) as error:
+                self.error = str(error) or "USB video disconnected."
+                self.frame = None
+                await asyncio.sleep(0.75)
+
+    async def read_stream(self, av, server):
+        session = f"{secrets.randbits(31):08x}"
+        remote = f"/data/local/tmp/autoclash-{session}.jar"
+        port = None
+        process = None
+        writer = None
+        try:
+            await self.adb.run("push", str(server), remote, timeout=10)
+            response = await self.adb.run("forward", "tcp:0", f"localabstract:scrcpy_{session}")
+            port = int(response.strip())
+            process = await asyncio.create_subprocess_exec(
+                self.adb.executable, "-s", self.adb.serial, "shell", f"CLASSPATH={remote}",
+                "app_process", "/", "com.genymobile.scrcpy.Server", SCRCPY_VERSION, f"scid={session}",
+                "tunnel_forward=true", "audio=false", "control=false", "cleanup=false",
+                "send_device_meta=false", "video_codec=h264", "max_size=1280", "max_fps=30",
+                "video_bit_rate=2500000", "log_level=warn",
+                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            reader = None
+            for _ in range(35):
+                if process.returncode is not None:
+                    detail = ""
+                    if process.stderr:
+                        detail = (await process.stderr.read()).decode(errors="replace").strip()
+                    raise RuntimeError(detail or "scrcpy-server exited before opening video.")
+                try:
+                    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+                    if await asyncio.wait_for(reader.readexactly(1), 0.35) == b"\0":
+                        break
+                except (OSError, asyncio.IncompleteReadError, TimeoutError):
+                    pass
+                if writer:
+                    writer.close()
+                    try:
+                        await writer.wait_closed()
+                    except OSError:
+                        pass
+                    writer = None
+                await asyncio.sleep(0.08)
+            else:
+                raise RuntimeError("The phone did not open the scrcpy video socket.")
+            if await asyncio.wait_for(reader.readexactly(4), 4) != b"h264":
+                raise RuntimeError("The phone returned an unsupported video codec.")
+
+            decoder = None
+            config = b""
+            while True:
+                try:
+                    header = await asyncio.wait_for(reader.readexactly(12), 12)
+                except TimeoutError:
+                    if process.returncode is not None:
+                        raise RuntimeError("scrcpy-server stopped unexpectedly.")
+                    continue
+                marks, size = struct.unpack(">QI", header)
+                if marks & SESSION:
+                    decoder = av.CodecContext.create("h264", "r")
+                    decoder.thread_count = 1
+                    config = b""
+                    continue
+                if decoder is None or not 0 < size <= 8_000_000:
+                    raise RuntimeError("Invalid packet in the scrcpy video stream.")
+                packet = await asyncio.wait_for(reader.readexactly(size), 4)
+                if marks & CONFIG:
+                    config += packet
+                    continue
+                received_at = time.time()
+                pictures = await asyncio.to_thread(decoder.decode, av.Packet(config + packet))
+                config = b""
+                if pictures:
+                    self.frame = (pictures[-1], received_at)
+                    self.sequence += 1
+                    self.error = None
+                    self.changed.set()
+        finally:
+            if writer:
+                writer.close()
+                try:
+                    await writer.wait_closed()
+                except OSError:
+                    pass
+            if process and process.returncode is None:
+                try:
+                    process.terminate()
+                except ProcessLookupError:
+                    pass
+                await process.wait()
+            if port:
+                try:
+                    await self.adb.run("forward", "--remove", f"tcp:{port}")
+                except (RuntimeError, OSError, TimeoutError):
+                    pass
+            try:
+                await self.adb.run("shell", "rm", "-f", remote)
+            except (RuntimeError, OSError, TimeoutError):
+                pass
