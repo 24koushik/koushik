@@ -5,6 +5,7 @@ from typing import Literal, Protocol
 
 from backend.models import Command, ExecutionResult, GameState, Position
 from backend.voice.parser import CARDS, CONTROL, normalize, parse
+from backend.voice.tts import LocalTTS
 
 
 class InsufficientElixirError(ValueError):
@@ -60,6 +61,8 @@ class Engine:
         self.current: Command | None = None
         self.stopped = False
         self.stop_listening = lambda: None
+        self.last_position: Position | None = None
+        self.tts = LocalTTS()
 
         self._last_voice_text = ""
         self._last_voice_at = 0.0
@@ -99,7 +102,8 @@ class Engine:
             self._last_voice_at = now
 
         start = monotonic()
-        commands = parse(text)
+        commands = parse(text, last_position=self.last_position)
+        self.last_position = commands[-1].position
         parse_ms = (monotonic() - start) * 1000
         self.parse_latencies.append(parse_ms)
         if len(self.pending) + len(commands) > 32:
@@ -144,6 +148,9 @@ class Engine:
         )
         self.history.appendleft({**result.model_dump(), "position": command.position.model_dump()})
         self.emit("result", result=result.model_dump())
+        if self.tts.enabled and status in {"simulated", "success", "rejected"}:
+            spoken = f"{command.card} deployed" if status != "rejected" else message
+            asyncio.create_task(self.tts.speak(spoken))
 
     async def run(self) -> None:
         while self.pending and not self.stopped:

@@ -5,6 +5,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from backend.models import Command, Position
+from backend.voice.macros import expand_macros
 
 DATA = Path(__file__).resolve().parents[2] / "data"
 CARDS = json.loads((DATA / "cards.json").read_text(encoding="utf-8"))
@@ -43,6 +44,25 @@ FILLER = {
     "into",
 }
 
+RELATIVE_OFFSETS: dict[str, tuple[float, float]] = {
+    "little further left": (-0.10, 0.0),
+    "further left": (-0.10, 0.0),
+    "more left": (-0.10, 0.0),
+    "bit left": (-0.08, 0.0),
+    "little further right": (0.10, 0.0),
+    "further right": (0.10, 0.0),
+    "more right": (0.10, 0.0),
+    "bit right": (0.08, 0.0),
+    "bit higher": (0.0, -0.08),
+    "little higher": (0.0, -0.08),
+    "further up": (0.0, -0.08),
+    "more up": (0.0, -0.08),
+    "bit lower": (0.0, 0.08),
+    "little lower": (0.0, 0.08),
+    "further back": (0.0, 0.08),
+    "more back": (0.0, 0.08),
+}
+
 
 def normalize(text: str) -> str:
     """Normalize text by lowercasing, replacing hyphens, and stripping punctuation."""
@@ -68,14 +88,51 @@ def match_card(spoken: str, min_score: float = 0.80, min_margin: float = 0.08) -
     return card, round(score, 4)
 
 
-def parse(text: str) -> list[Command]:
-    """Parse natural-language deployment text into an ordered list of Command objects."""
+def _clamp(value: float) -> float:
+    return round(max(0.0, min(1.0, value)), 4)
+
+
+def parse(text: str, last_position: Position | None = None) -> list[Command]:
+    """Parse natural-language deployment text (with macro & relative support) into Commands."""
+    expanded = expand_macros(text)
     commands: list[Command] = []
-    for clause in re.split(r",\s*(?:then\b)?|\b(?:and then|then|and)\b", text, flags=re.I):
+    anchor = last_position
+
+    for clause in re.split(r",\s*(?:then\b)?|\b(?:and then|then|and)\b", expanded, flags=re.I):
         words = normalize(clause).split()
         if not words:
             continue
         cleaned = " ".join(word for word in words if word not in FILLER)
+
+        rel_match = next(
+            (phrase for phrase in sorted(RELATIVE_OFFSETS, key=len, reverse=True) if cleaned.endswith(" " + phrase)),
+            None,
+        )
+        if rel_match is not None:
+            if anchor is None:
+                raise ValueError("No previous position available for relative placement.")
+            spoken = cleaned[: -(len(rel_match) + 1)].strip()
+            if not spoken:
+                raise ValueError("Specify a card name before the placement.")
+            card, confidence = match_card(spoken)
+            dx, dy = RELATIVE_OFFSETS[rel_match]
+            pos = Position(
+                zone=f"{anchor.zone} ({rel_match})",
+                x=_clamp(anchor.x + dx),
+                y=_clamp(anchor.y + dy),
+            )
+            anchor = pos
+            commands.append(
+                Command(
+                    command_id=str(uuid4()),
+                    card=card,
+                    position=pos,
+                    confidence=confidence,
+                    original_text=clause.strip(),
+                )
+            )
+            continue
+
         zone = next(
             (name for name in sorted(ZONES, key=len, reverse=True) if cleaned.endswith(" " + name)),
             None,
@@ -87,11 +144,13 @@ def parse(text: str) -> list[Command]:
             raise ValueError("Specify a card name before the placement.")
         card, confidence = match_card(spoken)
         x, y = ZONES[zone]
+        pos = Position(zone=zone, x=x, y=y)
+        anchor = pos
         commands.append(
             Command(
                 command_id=str(uuid4()),
                 card=card,
-                position=Position(zone=zone, x=x, y=y),
+                position=pos,
                 confidence=confidence,
                 original_text=clause.strip(),
             )

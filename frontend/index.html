@@ -46,7 +46,7 @@
       <section>
         <h2>Voice &amp; Command Input</h2>
         <form id="command">
-          <label for="text">Type a natural-language command</label>
+          <label for="text">Type a natural-language command or macro</label>
           <div class="actions">
             <input id="text" maxlength="500" placeholder="Valkyrie middle, then Fireball right bridge" required>
             <button type="submit">Send</button>
@@ -56,12 +56,15 @@
           <button type="button" class="preset" data-cmd="Drop Valkyrie in the middle">Valkyrie middle</button>
           <button type="button" class="preset" data-cmd="Fireball the right tower">Fireball right tower</button>
           <button type="button" class="preset" data-cmd="Valkyrie middle, then Fireball right bridge">Chain x2</button>
+          <button type="button" class="preset" data-cmd="tank push">Macro: Tank Push</button>
           <button type="button" class="preset" data-cmd="Cancel the next command">Cancel next</button>
         </div>
         <div class="actions">
           <select id="mic" aria-label="Microphone"><option value="">Default microphone</option></select>
           <button id="listen" type="button">Start listening</button>
+          <button id="ptt" type="button">Hold to Talk</button>
           <button id="mute" type="button">Stop listening</button>
+          <label class="inline-check"><input type="checkbox" id="tts-toggle"> TTS</label>
         </div>
         <p id="transcript" aria-live="polite" class="muted"></p>
         <p id="error" role="alert"></p>
@@ -104,6 +107,21 @@
           <button type="button" id="refresh">Refresh</button>
         </form>
         <p id="devices-status" class="muted"></p>
+      </section>
+
+      <section>
+        <details>
+          <summary><strong>Calibration &amp; Event Log</strong></summary>
+          <div class="calib-wrap">
+            <label for="calib-json">Calibration JSON (<code>data/calibration.json</code>)</label>
+            <textarea id="calib-json" rows="5"></textarea>
+            <div class="actions">
+              <button type="button" id="load-calib">Reload</button>
+              <button type="button" id="save-calib">Save Calibration</button>
+            </div>
+          </div>
+          <ol id="event-log" class="event-log"></ol>
+        </details>
       </section>
     </div>
   </main>

@@ -40,3 +40,20 @@ def test_api_and_websocket_pipeline():
         resumed = client.post("/api/resume")
         assert resumed.status_code == 200
         assert resumed.json()["stopped"] is False
+
+        # Macros, calibration, PTT, and TTS endpoints
+        macros = client.get("/api/macros")
+        assert macros.status_code == 200
+        assert "tank push" in macros.json()
+
+        calib = client.get("/api/calibration")
+        assert calib.status_code == 200
+        assert len(calib.json()["slots"]) == 4
+
+        ptt = client.post("/api/listening/push-to-talk", json={"active": True})
+        assert ptt.status_code == 200
+        assert ptt.json()["ptt_active"] is True
+
+        tts = client.post("/api/tts", json={"enabled": False})
+        assert tts.status_code == 200
+        assert tts.json()["enabled"] is False

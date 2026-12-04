@@ -19,8 +19,9 @@ from backend.core.engine import Engine
 from backend.mock.game import MockGame
 from backend.models import CalibrationConfig
 from backend.vision.engine import VisionEngine
+from backend.voice.macros import load_macros, save_macros
 from backend.voice.parser import CARDS
-from backend.voice.speech import VoskSpeech
+from backend.voice.speech import VoskSpeech, create_speech_engine
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS_CARDS = ROOT / "assets" / "cards"
@@ -70,7 +71,7 @@ async def _vision_loop(app: FastAPI):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    voice = VoskSpeech()
+    voice = create_speech_engine()
     mock_game = MockGame()
     engine = Engine(mock_game)
     engine.stop_listening = voice.stop
@@ -123,6 +124,14 @@ class ModeChange(BaseModel):
     mode: Literal["Simulation", "Dry Run", "Live"]
 
 
+class PushToTalk(BaseModel):
+    active: bool
+
+
+class TtsToggle(BaseModel):
+    enabled: bool
+
+
 def snapshot() -> dict:
     engine: Engine = app.state.engine
     return {
@@ -156,6 +165,22 @@ async def state():
 @app.get("/api/cards")
 def cards():
     return CARDS
+
+
+@app.get("/api/macros")
+def get_macros():
+    return load_macros()
+
+
+@app.post("/api/macros")
+def update_macros(macros: dict[str, str]):
+    return save_macros(macros)
+
+
+@app.post("/api/tts")
+def toggle_tts(body: TtsToggle):
+    app.state.engine.tts.enabled = body.enabled
+    return {"enabled": app.state.engine.tts.enabled}
 
 
 @app.get("/api/metrics")
@@ -338,6 +363,14 @@ async def start_listening(body: Microphone):
 async def stop_listening():
     app.state.voice.stop()
     return {"status": "stopping"}
+
+
+@app.post("/api/listening/push-to-talk")
+async def push_to_talk(body: PushToTalk):
+    voice = app.state.voice
+    if hasattr(voice, "set_ptt"):
+        voice.set_ptt(body.active)
+    return {"ptt_active": body.active}
 
 
 @app.websocket("/ws/events")
