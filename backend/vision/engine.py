@@ -1,4 +1,5 @@
 from collections import deque
+from math import isfinite
 from pathlib import Path
 from statistics import median
 from time import time
@@ -7,42 +8,89 @@ from backend.models import GameState, HandCard
 from backend.voice.parser import CARDS
 
 
+TEMPLATE_SIZE = (48, 48)
+CARD_MARGIN = 0.04
+DEFAULT_HSV = [[125, 90, 90], [179, 255, 255]]
+ELIXIR_SEGMENTS = 10
+
+
 class VisionEngine:
-    """OpenCV-based card recognition (template matching) and elixir detection (HSV)."""
+    """Recognize hand cards and estimate elixir from calibrated BGR frames."""
 
     def __init__(self, calibration: dict, template_root: Path):
         import cv2
+        import numpy as np
 
         self.cv = cv2
-        self.config = calibration
+        self.np = np
+        self.config = calibration if isinstance(calibration, dict) else {}
         self.template_root = Path(template_root)
         self.elixir_history: deque[int] = deque(maxlen=3)
-        self.templates: list[tuple[str, object]] = []
+        self.templates = []
         self.reload_templates()
 
+    def _resize_card(self, image):
+        height, width = image.shape[:2]
+        interpolation = self.cv.INTER_AREA if min(height, width) >= 48 else self.cv.INTER_LINEAR
+        return self.cv.resize(image, TEMPLATE_SIZE, interpolation=interpolation)
+
+    def _card_feature(self, image):
+        np = self.np
+        pixels = self._resize_card(image).reshape(-1, 3).astype(np.float32)
+        texture = pixels - pixels.mean(axis=0)
+        if np.mean(texture * texture) < 4:
+            return None
+        vector = texture.ravel()
+        return vector / np.linalg.norm(vector)
+
     def reload_templates(self) -> int:
-        self.templates.clear()
+        templates = []
         for name in CARDS:
-            card_dir = self.template_root / name
-            if not card_dir.exists():
-                continue
-            for path in card_dir.glob("*.png"):
-                image = self.cv.imread(str(path))
+            for path in sorted((self.template_root / name).glob("*.png")):
+                try:
+                    image = self.cv.imdecode(self.np.frombuffer(path.read_bytes(), dtype=self.np.uint8),
+                                             self.cv.IMREAD_COLOR)
+                except (OSError, self.cv.error):
+                    continue
                 if image is not None:
-                    self.templates.append((name, self.cv.resize(image, (48, 48))))
-        return len(self.templates)
+                    feature = self._card_feature(image)
+                    if feature is not None:
+                        templates.append((name, feature))
+        # Publish the names and matrix together so a running analysis sees a complete set.
+        matrix = self.np.stack([feature for _, feature in templates]) if templates else None
+        names = [name for name, _ in templates]
+        self._template_bank = (names, matrix)
+        self.templates = list(zip(names, matrix)) if matrix is not None else []
+        return len(templates)
+
+    def _valid_frame(self, frame):
+        return (isinstance(frame, self.np.ndarray) and frame.dtype == self.np.uint8
+                and frame.ndim == 3 and frame.shape[2] == 3 and frame.size > 0)
+
+    @staticmethod
+    def _bounds_pixels(bounds, width, height):
+        try:
+            left, top, right, bottom = bounds
+            if not (0 <= left < right <= 1 and 0 <= top < bottom <= 1):
+                return None
+        except (TypeError, ValueError):
+            return None
+        x1, y1, x2, y2 = round(left * width), round(top * height), round(right * width), round(bottom * height)
+        return (x1, y1, x2, y2) if x1 < x2 and y1 < y2 else None
 
     @staticmethod
     def crop(frame, bounds):
         height, width = frame.shape[:2]
-        left, top, right, bottom = bounds
-        region = frame[
-            round(top * height) : round(bottom * height),
-            round(left * width) : round(right * width),
-        ]
-        if not region.size:
-            raise ValueError("Calibration region is empty for this frame.")
-        return region
+        box = VisionEngine._bounds_pixels(bounds, width, height)
+        if box is None:
+            raise ValueError(f"Invalid or empty normalized calibration region: {bounds}")
+        x1, y1, x2, y2 = box
+        return frame[y1:y2, x1:x2]
+
+    @staticmethod
+    def _slot_bounds(config, index):
+        slots = config.get("slots")
+        return slots[index] if isinstance(slots, (list, tuple)) and index < len(slots) else None
 
     def register_template(self, frame, slot_index: int, card_name: str, filename: str = "template.png") -> Path:
         """Crop a hand slot from a gameplay frame and save it as a card template."""
@@ -50,12 +98,24 @@ class VisionEngine:
             raise ValueError(f"Unknown card: {card_name}")
         if not 1 <= slot_index <= 4:
             raise ValueError("slot_index must be between 1 and 4.")
-        bounds = self.config["slots"][slot_index - 1]
-        roi = self.crop(frame, bounds)
-        target_dir = self.template_root / card_name
-        target_dir.mkdir(parents=True, exist_ok=True)
-        out_path = target_dir / filename
-        self.cv.imwrite(str(out_path), self.cv.resize(roi, (48, 48)))
+        if (
+            Path(filename).name != filename
+            or any(character in filename for character in "/\\:")
+            or Path(filename).suffix != ".png"
+        ):
+            raise ValueError("Template filename must be a PNG basename.")
+        if not self._valid_frame(frame):
+            raise ValueError("Expected a nonempty 8-bit BGR frame.")
+        roi = self.crop(frame, self._slot_bounds(self.config, slot_index - 1))
+        image = self._resize_card(roi)
+        if self._card_feature(image) is None:
+            raise ValueError("Card crop has insufficient texture.")
+        encoded, buffer = self.cv.imencode(".png", image)
+        if not encoded:
+            raise OSError("Could not encode the card template as PNG.")
+        out_path = self.template_root / card_name / filename
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(buffer.tobytes())
         self.reload_templates()
         return out_path
 
@@ -64,82 +124,176 @@ class VisionEngine:
         return state
 
     def analyze_with_debug(self, frame, *, match_active: bool = True, draw: bool = True):
-        import numpy as np
+        return self._analyze(frame, match_active, draw)
 
-        cv = self.cv
-        height, width = frame.shape[:2]
-        hand: list[HandCard] = []
-        debug_img = frame.copy() if draw else None
+    def diagnose(self, frame, *, match_active: bool = True):
+        """Return state, annotated frame, and per-region measurements."""
+        diagnostics = {}
+        state, image = self._analyze(frame, match_active, True, diagnostics)
+        return state, image, diagnostics
 
-        if draw and "arena" in self.config:
-            al, at, ar, ab = self.config["arena"]
-            cv.rectangle(
-                debug_img,
-                (round(al * width), round(at * height)),
-                (round(ar * width), round(ab * height)),
-                (255, 220, 0),
-                2,
-            )
+    def _match_card(self, crop, bank, threshold):
+        names, matrix = bank
+        if crop is None:
+            return [], "invalid_slot_calibration", 0.0
+        if matrix is None:
+            return [], "no_templates", 0.0
+        feature = self._card_feature(crop)
+        if feature is None:
+            return [], "insufficient_card_detail", 0.0
 
-        for index, bounds in enumerate(self.config["slots"], 1):
-            image = cv.resize(self.crop(frame, bounds), (48, 48))
-            scores: dict[str, float] = {}
-            for name, template in self.templates:
-                score = float(cv.matchTemplate(image, template, cv.TM_SQDIFF_NORMED)[0, 0])
-                scores[name] = max(scores.get(name, 0.0), 1.0 - score)
-            ranked = sorted(((score, name) for name, score in scores.items()), reverse=True)
-            best, name = ranked[0] if ranked else (0.0, None)
-            runner_up = ranked[1][0] if len(ranked) > 1 else 0.0
-            if best < self.config.get("card_threshold", 0.88) or (len(ranked) > 1 and best - runner_up < 0.04):
-                name = None
-            conf = round(best, 4) if name else 0.0
-            hand.append(
-                HandCard(
-                    slot=index,
-                    card=name,
-                    cost=CARDS[name]["cost"] if name else None,
-                    confidence=conf,
-                )
-            )
-            if draw:
-                l, t, r, b = bounds
-                x1, y1, x2, y2 = round(l * width), round(t * height), round(r * width), round(b * height)
+        # A single vectorized comparison with pre-normalized templates.
+        scores = self.np.einsum("ij,j->i", matrix, feature)
+        by_card = {}
+        for name, score in zip(names, scores):
+            by_card[name] = max(by_card.get(name, 0.0), min(1.0, float(score)))
+        ranked = sorted(((score, name) for name, score in by_card.items()), reverse=True)
+        best = ranked[0][0]
+        runner_up = ranked[1][0] if len(ranked) > 1 else None
+        if best <= 0 or best < threshold:
+            return ranked, "below_threshold", 0.0
+        if runner_up is None:
+            return ranked, None, best
+        margin = best - runner_up
+        if margin < CARD_MARGIN:
+            return ranked, "ambiguous", 0.0
+        return ranked, None, best * (0.9 + 0.1 * min(1.0, margin / (2 * CARD_MARGIN)))
+
+    def _elixir(self, crop, hsv_bounds, match_active, detailed):
+        np = self.np
+        try:
+            bounds = np.asarray(hsv_bounds, dtype=float)
+            valid_hsv = (bounds.shape == (2, 3) and np.isfinite(bounds).all()
+                         and (bounds[0] >= 0).all() and (bounds[1] <= [179, 255, 255]).all()
+                         and (bounds[0] <= bounds[1]).all())
+        except (TypeError, ValueError, OverflowError):
+            valid_hsv = False
+        if crop is None or crop.shape[1] < ELIXIR_SEGMENTS or not valid_hsv:
+            self.elixir_history.clear()
+            error = "invalid_elixir_calibration" if valid_hsv else "invalid_elixir_hsv"
+            return 0, 0.0, {"error": error, "segment_coverage": [], "history": []}
+
+        hsv = self.cv.cvtColor(crop, self.cv.COLOR_BGR2HSV)
+        mask = self.cv.inRange(hsv, bounds[0], bounds[1])
+        columns = np.count_nonzero(mask, axis=0) >= 0.35 * mask.shape[0]
+        edges = np.rint(np.linspace(0, columns.size, ELIXIR_SEGMENTS + 1)).astype(int)
+        coverage = np.add.reduceat(columns.astype(np.uint8), edges[:-1]) / np.diff(edges)
+
+        # A segment needs 65% coverage before it favors counting as a full unit.
+        # Compare every left-to-right prefix, including an empty bar.
+        costs = np.r_[0.0, np.cumsum(1.3 - 2 * coverage)].round(8)
+        raw = int(costs.argmin())
+        gap = float(np.partition(costs, 1)[1] - costs[raw])
+        fit_error = float((1 - coverage[:raw]).sum() + coverage[raw:].sum())
+        confidence = max(0.0, 1 - fit_error / ELIXIR_SEGMENTS) * min(1.0, gap / 0.60)
+        gaps = np.flatnonzero(coverage[:raw] <= 0.2)
+        reported = raw
+        if gaps.size:
+            # A clearly empty interior segment cannot support the fitted
+            # prefix. Exclude the detached fill and flag the measurement.
+            reported = int(gaps[0])
+            confidence = min(confidence, 0.5)
+        dim_fill = False
+        if reported < ELIXIR_SEGMENTS and bounds[0, 2] > 0:
+            # Hue and saturation in the next segment can reveal fill below
+            # the calibrated brightness floor. Keep the calibrated count.
+            left, right = edges[reported:reported + 2]
+            dim_lower = bounds[0].copy()
+            dim_lower[2] *= 0.5
+            dim_mask = self.cv.inRange(hsv[:, left:right], dim_lower, bounds[1])
+            dim_columns = np.count_nonzero(dim_mask, axis=0) >= 0.35 * mask.shape[0]
+            dim_fill = coverage[reported] < 0.65 <= dim_columns.mean()
+            if dim_fill:
+                confidence = min(confidence, 0.5)
+        if not match_active:
+            self.elixir_history.clear()
+        elif confidence >= 0.8:
+            self.elixir_history.append(reported)
+        elif confidence < 0.5 and self.elixir_history:
+            # An uncertain frame may undercount, but must never use history to inflate it.
+            reported = min(reported, int(median(self.elixir_history)))
+        if not detailed:
+            return reported, confidence, {}
+        return reported, confidence, {
+            "segment_coverage": coverage.round(4).tolist(),
+            "raw_count": raw,
+            "suspected_dim_fill": bool(dim_fill),
+            "interior_gap": int(gaps[0]) + 1 if gaps.size else None,
+            "fit_error": round(fit_error, 4),
+            "fit_margin": round(gap, 4),
+            "history": list(self.elixir_history),
+            "hsv_bounds": bounds.tolist(),
+        }
+
+    def _overlay(self, image, box, label, color):
+        x1, y1, x2, y2 = box
+        self.cv.rectangle(image, (x1, y1), (x2 - 1, y2 - 1), color, 2)
+        if label:
+            self.cv.putText(image, label, (x1, max(16, y1 - 6)),
+                            self.cv.FONT_HERSHEY_SIMPLEX, 0.45, color, 1)
+
+    def _analyze(self, frame, match_active, draw, diagnostics=None):
+        valid = self._valid_frame(frame)
+        height, width = frame.shape[:2] if valid else (0, 0)
+        debug_img = frame.copy() if valid and draw else None
+        bank = self._template_bank
+        config = self.config
+        arena = self._bounds_pixels(config.get("arena"), width, height) if valid else None
+        active = match_active and arena is not None
+        try:
+            threshold = float(config.get("card_threshold", 0.88))
+        except (TypeError, ValueError, OverflowError):
+            threshold = float("nan")
+        threshold_valid = isfinite(threshold) and 0 <= threshold <= 1
+        if diagnostics is not None:
+            diagnostics.update(template_count=len(bank[0]), card_threshold=threshold if threshold_valid else None,
+                               card_margin=CARD_MARGIN, slots=[])
+            if not valid:
+                diagnostics["error"] = "invalid_frame"
+            elif arena is None:
+                diagnostics["error"] = "invalid_arena_calibration"
+
+        if debug_img is not None and arena is not None:
+            self._overlay(debug_img, arena, None, (255, 220, 0))
+
+        hand = []
+        for index in range(4):
+            box = self._bounds_pixels(self._slot_bounds(config, index), width, height) if valid else None
+            if box is not None and threshold_valid:
+                x1, y1, x2, y2 = box
+                ranked, rejection, confidence = self._match_card(frame[y1:y2, x1:x2], bank, threshold)
+            else:
+                ranked, confidence = [], 0.0
+                rejection = ("invalid_frame" if not valid else
+                             "invalid_slot_calibration" if box is None else "invalid_card_threshold")
+            name = ranked[0][1] if rejection is None else None
+            hand.append(HandCard(slot=index + 1, card=name, cost=CARDS[name]["cost"] if name else None,
+                                 confidence=round(confidence, 4)))
+            if diagnostics is not None:
+                diagnostics["slots"].append({
+                    "slot": index + 1,
+                    "candidates": [{"card": card, "score": round(score, 4)} for score, card in ranked[:3]],
+                    "rejection": rejection,
+                })
+            if debug_img is not None and box is not None:
                 color = (0, 230, 120) if name else (80, 80, 255)
-                cv.rectangle(debug_img, (x1, y1), (x2, y2), color, 2)
-                label = f"S{index}: {name or '?'} ({conf:.0%})"
-                cv.putText(debug_img, label, (x1, max(16, y1 - 6)), cv.FONT_HERSHEY_SIMPLEX, 0.45, color, 1)
+                self._overlay(debug_img, box, f"S{index + 1}: {name or '?'} ({confidence:.0%})", color)
 
-        hsv = cv.cvtColor(self.crop(frame, self.config["elixir"]), cv.COLOR_BGR2HSV)
-        lower, upper = self.config.get("elixir_hsv", [[125, 90, 90], [179, 255, 255]])
-        columns = (cv.inRange(hsv, np.array(lower), np.array(upper)) > 0).mean(axis=0) >= 0.35
-        coverage = [float(segment.mean()) for segment in np.array_split(columns, 10) if segment.size]
-        filled = sum(value >= 0.65 for value in coverage)
-        confidence = sum(value >= 0.65 or value <= 0.20 for value in coverage) / 10.0
-        self.elixir_history.append(filled)
-
-        if draw:
-            el, et, er, eb = self.config["elixir"]
-            ex1, ey1, ex2, ey2 = round(el * width), round(et * height), round(er * width), round(eb * height)
-            cv.rectangle(debug_img, (ex1, ey1), (ex2, ey2), (220, 100, 255), 2)
-            cv.putText(
-                debug_img,
-                f"Elixir: {median(self.elixir_history)} ({confidence:.0%})",
-                (ex1, max(16, ey1 - 6)),
-                cv.FONT_HERSHEY_SIMPLEX,
-                0.5,
-                (220, 100, 255),
-                1,
-            )
-
-        state = GameState(
-            timestamp=time(),
-            match_active=match_active,
-            connected=True,
-            simulated=False,
-            elixir=float(median(self.elixir_history)),
-            elixir_confidence=round(confidence, 4),
-            hand=hand,
-            screen_width=width,
-            screen_height=height,
+        elixir_box = self._bounds_pixels(config.get("elixir"), width, height) if valid else None
+        crop = None
+        if elixir_box is not None:
+            x1, y1, x2, y2 = elixir_box
+            crop = frame[y1:y2, x1:x2]
+        elixir, confidence, elixir_details = self._elixir(
+            crop, config.get("elixir_hsv", DEFAULT_HSV), active, diagnostics is not None
         )
+        if diagnostics is not None:
+            diagnostics["elixir"] = elixir_details
+        if debug_img is not None and elixir_box is not None:
+            label = f"Elixir: {elixir} ({confidence:.0%})" if "error" not in elixir_details else "Elixir: unavailable"
+            self._overlay(debug_img, elixir_box, label, (220, 100, 255))
+
+        state = GameState(timestamp=time(), match_active=active, connected=valid,
+                          simulated=False, elixir=float(elixir), elixir_confidence=round(confidence, 4),
+                          hand=hand, screen_width=width, screen_height=height)
         return state, debug_img
