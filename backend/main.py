@@ -83,6 +83,7 @@ async def lifespan(app: FastAPI):
     app.state.mock_game = mock_game
     app.state.engine = engine
     app.state.voice = voice
+    app.state.announcer = announcer
     app.state.adb = AdbController()
     app.state.calibration = load_calibration()
     app.state.vision_task = None
@@ -135,6 +136,10 @@ class ModeChange(BaseModel):
     mode: Literal["Simulation", "Dry Run", "Live"]
 
 
+class TtsToggle(BaseModel):
+    enabled: bool
+
+
 def snapshot() -> dict:
     engine: Engine = app.state.engine
     return {
@@ -183,6 +188,12 @@ def update_macros(macros: dict[str, str]):
         raise HTTPException(422, str(error)) from error
     except OSError as error:
         raise HTTPException(503, "Could not save the macro map.") from error
+
+
+@app.post("/api/tts")
+def toggle_tts(body: TtsToggle):
+    app.state.announcer.enabled = body.enabled
+    return {"enabled": app.state.announcer.enabled}
 
 
 @app.get("/api/metrics")

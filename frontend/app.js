@@ -42,15 +42,35 @@ for (const [id, path] of Object.entries({
 }
 
 byId("listen").onclick = handle(() => post("listening/start", {device: byId("mic").value || null}));
+
+const pttBtn = byId("ptt");
+pttBtn.onpointerdown = () => post("listening/push-to-talk", {active: true}).catch(() => {});
+pttBtn.onpointerup = () => post("listening/push-to-talk", {active: false}).catch(() => {});
+pttBtn.onpointerleave = () => post("listening/push-to-talk", {active: false}).catch(() => {});
+
+byId("tts-toggle").onchange = handle(() => post("tts", {enabled: byId("tts-toggle").checked}));
+
 byId("simulation").onsubmit = handle(() => post("simulation", {
   active: byId("active").checked,
   connected: byId("connected").checked,
   elixir: Number(byId("set-elixir").value)
 }));
+
 byId("controller").onsubmit = handle(() => post("controller/connect", {
   serial: byId("device").value,
   mode: byId("target-mode").value
 }));
+
+async function loadCalibration() {
+  const res = await fetch("/api/calibration");
+  if (res.ok) byId("calib-json").value = JSON.stringify(await res.json(), null, 2);
+}
+byId("load-calib").onclick = handle(loadCalibration);
+byId("save-calib").onclick = handle(async () => {
+  const parsed = JSON.parse(byId("calib-json").value);
+  await post("calibration", parsed);
+});
+loadCalibration().catch(() => {});
 
 async function refreshDevices() {
   const response = await fetch("/api/devices");
@@ -151,6 +171,7 @@ function render(data) {
 
   if (data.controller_error) byId("devices-status").textContent = data.controller_error;
 
+  const logList = byId("event-log");
   for (const event of data.events) {
     if (event.sequence <= latestEvent) continue;
     if (event.type === "transcription") {
@@ -158,6 +179,9 @@ function render(data) {
       byId("transcript").textContent = `"${event.text}" · ${event.final ? "final" : "partial"}${conf} · ${ms(event.latency_ms)}`;
     }
     if (event.type === "voice_error") byId("error").textContent = event.message;
+    const li = item("li", `#${event.sequence} [${event.type}] ${JSON.stringify(event)}`);
+    logList.prepend(li);
+    while (logList.children.length > 25) logList.lastChild.remove();
     latestEvent = event.sequence;
   }
 }
