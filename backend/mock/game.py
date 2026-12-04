@@ -10,7 +10,7 @@ class MockGame:
     """Simulated Clash Royale match environment for offline development and testing."""
 
     def __init__(self, deck=None, elixir: float = 8.0, delay: float = 0.07, regen_seconds: float = 2.8):
-        deck = list(CARDS if deck is None else deck)
+        deck = list(CARDS)[:8] if deck is None else list(deck)
         if len(deck) != 8 or len(set(deck)) != 8 or any(card not in CARDS for card in deck):
             raise ValueError("Provide eight distinct known cards.")
         self.hand = deck[:4]

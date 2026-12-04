@@ -1,71 +1,83 @@
 {
-  "Valkyrie": {
-    "cost": 4,
-    "type": "troop",
-    "aliases": [
-      "valk",
-      "valkyri",
-      "valkyria",
-      "valerie"
-    ]
-  },
-  "Fireball": {
-    "cost": 4,
-    "type": "spell",
-    "aliases": [
-      "fire ball",
-      "fire bowl"
-    ]
-  },
-  "Knight": {
-    "cost": 3,
-    "type": "troop",
-    "aliases": [
-      "night",
-      "nite"
-    ]
-  },
-  "Archers": {
-    "cost": 3,
-    "type": "troop",
-    "aliases": [
-      "archer",
-      "arches"
-    ]
-  },
-  "Mini P.E.K.K.A": {
-    "cost": 4,
-    "type": "troop",
-    "aliases": [
-      "mini pekka",
-      "mini p e k k a",
-      "mini peka",
-      "mini pecker",
-      "mini becca"
-    ]
-  },
-  "Cannon": {
-    "cost": 3,
-    "type": "building",
-    "aliases": [
-      "canon",
-      "kannon"
-    ]
-  },
-  "Giant": {
-    "cost": 5,
-    "type": "troop",
-    "aliases": [
-      "giants",
-      "jayanth"
-    ]
-  },
-  "Arrows": {
-    "cost": 3,
-    "type": "spell",
-    "aliases": [
-      "arrow",
-      "eros"
-    ]
-  }
+  "Valkyrie": {"cost": 4, "type": "troop", "aliases": ["valk", "valerie"]},
+  "Fireball": {"cost": 4, "type": "spell", "aliases": ["fire ball", "fire bowl"]},
+  "Knight": {"cost": 3, "type": "troop", "aliases": ["night", "nite"]},
+  "Archers": {"cost": 3, "type": "troop", "aliases": ["archer", "arches"]},
+  "Mini P.E.K.K.A": {"cost": 4, "type": "troop", "aliases": ["mini pekka", "mini p e k k a", "mini pecker", "mini becca", "mini packer"]},
+  "Cannon": {"cost": 3, "type": "building", "aliases": ["canon"]},
+  "Giant": {"cost": 5, "type": "troop", "aliases": ["giants"]},
+  "Arrows": {"cost": 3, "type": "spell", "aliases": ["arrow"]},
+  "Hog Rider": {"cost": 4, "type": "troop", "aliases": ["hog", "hog writer"]},
+  "Musketeer": {"cost": 4, "type": "troop", "aliases": ["musket", "musketeers"]},
+  "Skeletons": {"cost": 1, "type": "troop", "aliases": ["skellies", "skeleton", "larrys"]},
+  "Ice Spirit": {"cost": 1, "type": "troop", "aliases": ["ice", "ice spirits"]},
+  "Fire Spirit": {"cost": 1, "type": "troop", "aliases": ["fire spirit", "fire spirits"]},
+  "Electro Spirit": {"cost": 1, "type": "troop", "aliases": ["e spirit", "electro"]},
+  "Heal Spirit": {"cost": 1, "type": "troop", "aliases": ["heal"]},
+  "Bats": {"cost": 2, "type": "troop", "aliases": ["bat"]},
+  "Goblins": {"cost": 2, "type": "troop", "aliases": ["goblin", "stab goblins"]},
+  "Spear Goblins": {"cost": 2, "type": "troop", "aliases": ["spear goblin", "spears"]},
+  "Ice Golem": {"cost": 2, "type": "troop", "aliases": ["ice golem"]},
+  "Bomber": {"cost": 2, "type": "troop", "aliases": ["bombers"]},
+  "Wall Breakers": {"cost": 2, "type": "troop", "aliases": ["wall breaker"]},
+  "Zap": {"cost": 2, "type": "spell", "aliases": ["sap"]},
+  "The Log": {"cost": 2, "type": "spell", "aliases": ["log"]},
+  "Giant Snowball": {"cost": 2, "type": "spell", "aliases": ["snowball", "snow ball"]},
+  "Barbarian Barrel": {"cost": 2, "type": "spell", "aliases": ["barb barrel"]},
+  "Rage": {"cost": 2, "type": "spell", "aliases": ["rage spell"]},
+  "Minions": {"cost": 3, "type": "troop", "aliases": ["minion"]},
+  "Goblin Gang": {"cost": 3, "type": "troop", "aliases": ["gang"]},
+  "Skeleton Army": {"cost": 3, "type": "troop", "aliases": ["skarmy", "skeleton army"]},
+  "Guards": {"cost": 3, "type": "troop", "aliases": ["guard"]},
+  "Princess": {"cost": 3, "type": "troop", "aliases": []},
+  "Miner": {"cost": 3, "type": "troop", "aliases": ["minor"]},
+  "Bandit": {"cost": 3, "type": "troop", "aliases": ["bandits"]},
+  "Royal Ghost": {"cost": 3, "type": "troop", "aliases": ["ghost"]},
+  "Ice Wizard": {"cost": 3, "type": "troop", "aliases": ["ice wiz"]},
+  "Dart Goblin": {"cost": 3, "type": "troop", "aliases": ["dart"]},
+  "Firecracker": {"cost": 3, "type": "troop", "aliases": ["fire cracker"]},
+  "Goblin Barrel": {"cost": 3, "type": "spell", "aliases": ["barrel"]},
+  "Tornado": {"cost": 3, "type": "spell", "aliases": ["nado"]},
+  "Tombstone": {"cost": 3, "type": "building", "aliases": ["tomb"]},
+  "Baby Dragon": {"cost": 4, "type": "troop", "aliases": ["baby drag"]},
+  "Dark Prince": {"cost": 4, "type": "troop", "aliases": ["dark prince"]},
+  "Battle Ram": {"cost": 4, "type": "troop", "aliases": ["ram"]},
+  "Lumberjack": {"cost": 4, "type": "troop", "aliases": ["lumber jack"]},
+  "Electro Wizard": {"cost": 4, "type": "troop", "aliases": ["e wiz", "electro wiz"]},
+  "Inferno Dragon": {"cost": 4, "type": "troop", "aliases": ["inferno drag"]},
+  "Night Witch": {"cost": 4, "type": "troop", "aliases": []},
+  "Magic Archer": {"cost": 4, "type": "troop", "aliases": []},
+  "Hunter": {"cost": 4, "type": "troop", "aliases": []},
+  "Flying Machine": {"cost": 4, "type": "troop", "aliases": []},
+  "Skeleton Dragons": {"cost": 4, "type": "troop", "aliases": ["skelly dragons"]},
+  "Poison": {"cost": 4, "type": "spell", "aliases": ["poison spell"]},
+  "Freeze": {"cost": 4, "type": "spell", "aliases": ["freeze spell"]},
+  "Tesla": {"cost": 4, "type": "building", "aliases": ["hidden tesla"]},
+  "Bomb Tower": {"cost": 4, "type": "building", "aliases": []},
+  "Furnace": {"cost": 4, "type": "building", "aliases": []},
+  "Goblin Cage": {"cost": 4, "type": "building", "aliases": ["cage"]},
+  "Mortar": {"cost": 4, "type": "building", "aliases": []},
+  "Wizard": {"cost": 5, "type": "troop", "aliases": ["wiz"]},
+  "Witch": {"cost": 5, "type": "troop", "aliases": ["which"]},
+  "Prince": {"cost": 5, "type": "troop", "aliases": ["prints"]},
+  "Balloon": {"cost": 5, "type": "troop", "aliases": ["loon"]},
+  "Bowler": {"cost": 5, "type": "troop", "aliases": []},
+  "Executioner": {"cost": 5, "type": "troop", "aliases": ["exe"]},
+  "Electro Dragon": {"cost": 5, "type": "troop", "aliases": ["e drag"]},
+  "Ram Rider": {"cost": 5, "type": "troop", "aliases": []},
+  "Inferno Tower": {"cost": 5, "type": "building", "aliases": ["inferno"]},
+  "Graveyard": {"cost": 5, "type": "spell", "aliases": []},
+  "Royal Giant": {"cost": 6, "type": "troop", "aliases": ["r g"]},
+  "Elite Barbarians": {"cost": 6, "type": "troop", "aliases": ["e barbs", "elite barbs"]},
+  "Sparky": {"cost": 6, "type": "troop", "aliases": []},
+  "Goblin Giant": {"cost": 6, "type": "troop", "aliases": []},
+  "Rocket": {"cost": 6, "type": "spell", "aliases": []},
+  "Lightning": {"cost": 6, "type": "spell", "aliases": []},
+  "X-Bow": {"cost": 6, "type": "building", "aliases": ["x bow", "crossbow"]},
+  "P.E.K.K.A": {"cost": 7, "type": "troop", "aliases": ["pekka", "big pekka", "packer"]},
+  "Mega Knight": {"cost": 7, "type": "troop", "aliases": ["mega night"]},
+  "Lava Hound": {"cost": 7, "type": "troop", "aliases": ["lava"]},
+  "Electro Giant": {"cost": 7, "type": "troop", "aliases": ["e giant"]},
+  "Golem": {"cost": 8, "type": "troop", "aliases": []},
+  "Three Musketeers": {"cost": 9, "type": "troop", "aliases": ["three muskets", "three musketeer"]}
 }

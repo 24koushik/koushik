@@ -38,7 +38,7 @@ class Release:
 class MicrophoneSpeech:
     def __init__(self, min_confidence: float | None = None):
         self.min_confidence = (
-            float(os.getenv("VOICE_MIN_CONFIDENCE", "0.7"))
+            float(os.getenv("VOICE_MIN_CONFIDENCE", "0.55"))
             if min_confidence is None else min_confidence
         )
         self.thread: threading.Thread | None = None
@@ -124,7 +124,7 @@ class MicrophoneSpeech:
 
 
 def build_domain_grammar() -> str:
-    """Build a JSON grammar string constraining Vosk to Clash Royale commands & [unk]."""
+    """Build a JSON grammar string constraining Vosk to Clash Royale phrases & [unk]."""
     from backend.voice.macros import load_macros
     from backend.voice.parser import CARDS, CONTROL, FILLER, RELATIVE_OFFSETS, ZONES, normalize
 
@@ -134,27 +134,22 @@ def build_domain_grammar() -> str:
             norm = normalize(alias)
             if norm:
                 phrases.add(norm)
-                phrases.update(norm.split())
     for zone in ZONES:
         norm = normalize(zone)
         if norm:
             phrases.add(norm)
-            phrases.update(norm.split())
     for rel in RELATIVE_OFFSETS:
         norm = normalize(rel)
         if norm:
             phrases.add(norm)
-            phrases.update(norm.split())
     for ctrl in CONTROL:
         norm = normalize(ctrl)
         if norm:
             phrases.add(norm)
-            phrases.update(norm.split())
     for macro in load_macros():
         norm = normalize(macro)
         if norm:
             phrases.add(norm)
-            phrases.update(norm.split())
     phrases.update(FILLER)
     return json.dumps(sorted(phrases))
 

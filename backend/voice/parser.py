@@ -1,4 +1,5 @@
 import json
+import re
 from difflib import SequenceMatcher
 from pathlib import Path
 from uuid import uuid4
@@ -58,6 +59,9 @@ RELATIVE_OFFSETS = {
 
 def match_card(spoken: str, min_score: float = 0.80, min_margin: float = 0.08) -> tuple[str, float]:
     """Fuzzy-match a spoken card phrase against CARDS and aliases, rejecting ambiguous matches."""
+    for name, details in CARDS.items():
+        if any(spoken == normalize(alias) for alias in [name, *details["aliases"]]):
+            return name, 1.0
     scores = sorted(
         (
             max(
@@ -75,10 +79,36 @@ def match_card(spoken: str, min_score: float = 0.80, min_margin: float = 0.08) -
     return card, round(score, 4)
 
 
+def _split_clauses(text: str) -> list[str]:
+    """Split chained commands while keeping '<card>, <position>' intact."""
+    parts = re.split(r",\s*(?=then\b)|\b(?:and then|then|and)\b", text, flags=re.I)
+    clauses: list[str] = []
+    for part in parts:
+        sub = [s.strip() for s in part.split(",") if s.strip()]
+        if len(sub) <= 1:
+            if part.strip():
+                clauses.append(part.strip())
+            continue
+        buf = sub[0]
+        for nxt in sub[1:]:
+            buf_clean = " ".join(w for w in normalize(buf).split() if w not in FILLER)
+            has_zone = any(buf_clean.endswith(" " + z) for z in ZONES) or any(
+                buf_clean.endswith(" " + r) for r in RELATIVE_OFFSETS
+            )
+            if has_zone:
+                clauses.append(buf)
+                buf = nxt
+            else:
+                buf = f"{buf} {nxt}"
+        if buf.strip():
+            clauses.append(buf.strip())
+    return clauses
+
+
 def parse(text: str, previous_position: Position | None = None) -> list[Command]:
     """Parse natural-language deployment text into an ordered list of Command objects."""
     commands: list[Command] = []
-    for clause in CLAUSE_SEPARATOR.split(expand_macros(text)):
+    for clause in _split_clauses(expand_macros(text)):
         words = normalize(clause).split()
         if not words:
             continue

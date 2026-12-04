@@ -23,6 +23,8 @@ def test_single_commands():
 
 def test_aliases_and_fuzzy_matching():
     assert parse("valk middle")[0].card == "Valkyrie"
+    assert parse("Valkyrie, middle")[0].card == "Valkyrie"
+    assert parse("Hog Rider, left bridge")[0].card == "Hog Rider"
     assert parse("mini pekka left bridge")[0].card == "Mini P.E.K.K.A"
     assert parse("mini pecker bridge left")[0].card == "Mini P.E.K.K.A"
     assert parse("canon defensive center")[0].card == "Cannon"
