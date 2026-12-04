@@ -3,50 +3,69 @@
     "cost": 4,
     "type": "troop",
     "aliases": [
-      "valk"
+      "valk",
+      "valkyri",
+      "valkyria",
+      "valerie"
     ]
   },
   "Fireball": {
     "cost": 4,
     "type": "spell",
     "aliases": [
-      "fire ball"
+      "fire ball",
+      "fire bowl"
     ]
   },
   "Knight": {
     "cost": 3,
     "type": "troop",
     "aliases": [
-      "night"
+      "night",
+      "nite"
     ]
   },
   "Archers": {
     "cost": 3,
     "type": "troop",
-    "aliases": []
+    "aliases": [
+      "archer",
+      "arches"
+    ]
   },
   "Mini P.E.K.K.A": {
     "cost": 4,
     "type": "troop",
     "aliases": [
-      "mini pekka"
+      "mini pekka",
+      "mini p e k k a",
+      "mini peka",
+      "mini pecker",
+      "mini becca"
     ]
   },
   "Cannon": {
     "cost": 3,
     "type": "building",
     "aliases": [
-      "canon"
+      "canon",
+      "kannon"
     ]
   },
   "Giant": {
     "cost": 5,
     "type": "troop",
-    "aliases": []
+    "aliases": [
+      "giants",
+      "jayanth"
+    ]
   },
   "Arrows": {
     "cost": 3,
     "type": "spell",
-    "aliases": []
+    "aliases": [
+      "arrow",
+      "eros"
+    ]
   }
 }

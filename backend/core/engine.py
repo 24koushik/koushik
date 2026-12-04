@@ -83,6 +83,9 @@ class Engine:
         if control:
             if control == "stop":
                 self.stop_listening()
+            elif control == "emergency":
+                self.stop_listening()
+                self.emergency()
             else:
                 self.clear(one=control == "cancel")
             return []

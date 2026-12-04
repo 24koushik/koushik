@@ -24,8 +24,10 @@ def test_single_commands():
 def test_aliases_and_fuzzy_matching():
     assert parse("valk middle")[0].card == "Valkyrie"
     assert parse("mini pekka left bridge")[0].card == "Mini P.E.K.K.A"
+    assert parse("mini pecker bridge left")[0].card == "Mini P.E.K.K.A"
     assert parse("canon defensive center")[0].card == "Cannon"
     assert parse("night left")[0].card == "Knight"
+    assert parse("please cast fire bowl at the right princess tower")[0].card == "Fireball"
 
 
 def test_chained_commands():
@@ -55,3 +57,4 @@ def test_control_phrases():
     assert CONTROL[normalize("Cancel the next command.")] == "cancel"
     assert CONTROL[normalize("Stop listening.")] == "stop"
     assert CONTROL[normalize("Clear the queue.")] == "clear"
+    assert CONTROL[normalize("Emergency stop!")] == "emergency"

@@ -1,10 +1,24 @@
 import asyncio
 import json
+import os
 import queue
 import threading
 from pathlib import Path
 from time import monotonic
 from typing import Protocol
+
+MODELS_DIR = Path(__file__).resolve().parents[2] / "assets" / "models"
+
+
+def find_vosk_model(explicit_path: str | None = None) -> str | None:
+    """Resolve Vosk model directory from explicit path, VOSK_MODEL env, or assets/models/."""
+    candidates = [explicit_path, os.getenv("VOSK_MODEL")]
+    if MODELS_DIR.is_dir():
+        candidates.extend(str(p) for p in sorted(MODELS_DIR.iterdir()) if p.is_dir())
+    for candidate in candidates:
+        if candidate and Path(candidate, "am", "final.mdl").is_file():
+            return str(candidate)
+    return None
 
 
 class SpeechEngine(Protocol):
@@ -19,11 +33,16 @@ class VoskSpeech:
     """
     Default local speech engine using Vosk (Kaldi).
     Chosen over Faster-Whisper as default because it provides true streaming
-    partial+final results on CPU with <50ms chunk latency and ~50MB small model.
+    partial+final results on CPU with <50ms chunk latency and ~40MB small model.
     """
 
-    def __init__(self, min_confidence: float = 0.7):
-        self.min_confidence = min_confidence
+    def __init__(self, min_confidence: float | None = None):
+        env_conf = os.getenv("VOICE_MIN_CONFIDENCE")
+        self.min_confidence = (
+            min_confidence
+            if min_confidence is not None
+            else (float(env_conf) if env_conf else 0.7)
+        )
         self.thread: threading.Thread | None = None
         self.shutdown = threading.Event()
         self._cached_model = None
@@ -33,24 +52,27 @@ class VoskSpeech:
     def listening(self) -> bool:
         return bool(self.thread and self.thread.is_alive() and not self.shutdown.is_set())
 
-    def _get_model(self, model_path: str):
+    def _get_model(self, model_path: str | None = None):
         import vosk
 
-        if self._cached_model is None or self._cached_model_path != str(model_path):
-            self._cached_model = vosk.Model(str(model_path))
-            self._cached_model_path = str(model_path)
+        resolved = find_vosk_model(model_path)
+        if not resolved:
+            raise ValueError(
+                "No Vosk model found. Set VOSK_MODEL or run: python scripts/download_vosk_model.py"
+            )
+        if self._cached_model is None or self._cached_model_path != resolved:
+            vosk.SetLogLevel(-1)
+            self._cached_model = vosk.Model(resolved)
+            self._cached_model_path = resolved
         return self._cached_model
 
-    def transcribe(self, audio: bytes, sample_rate: int = 16000, model_path: str | None = None) -> tuple[str, float | None]:
+    def transcribe(
+        self, audio: bytes, sample_rate: int = 16000, model_path: str | None = None
+    ) -> tuple[str, float | None]:
         """Transcribe a complete PCM-16 mono audio buffer."""
         import vosk
 
-        if model_path:
-            model = self._get_model(model_path)
-        elif self._cached_model is not None:
-            model = self._cached_model
-        else:
-            raise ValueError("Set VOSK_MODEL to an extracted Vosk model directory.")
+        model = self._get_model(model_path)
         recognizer = vosk.KaldiRecognizer(model, sample_rate)
         recognizer.SetWords(True)
         recognizer.AcceptWaveform(audio)
@@ -66,8 +88,7 @@ class VoskSpeech:
 
         if self.thread and self.thread.is_alive():
             raise ValueError("Microphone worker is already running or stopping.")
-        if not model_path or not Path(model_path, "am", "final.mdl").is_file():
-            raise ValueError("Set VOSK_MODEL to an extracted Vosk model directory.")
+        model = self._get_model(model_path)
         if isinstance(device, str) and device.isdecimal():
             device = int(device)
         sample_rate = int(sd.query_devices(device, "input")["default_samplerate"])
@@ -84,7 +105,6 @@ class VoskSpeech:
 
         def run():
             try:
-                model = self._get_model(str(model_path))
                 recognizer = vosk.KaldiRecognizer(model, sample_rate)
                 recognizer.SetWords(True)
                 previous = ""

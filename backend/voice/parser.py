@@ -9,6 +9,7 @@ from backend.models import Command, Position
 DATA = Path(__file__).resolve().parents[2] / "data"
 CARDS = json.loads((DATA / "cards.json").read_text(encoding="utf-8"))
 ZONES = json.loads((DATA / "arena_config.json").read_text(encoding="utf-8"))
+
 CONTROL = {
     "cancel the next command": "cancel",
     "cancel next command": "cancel",
@@ -16,13 +17,55 @@ CONTROL = {
     "clear the queue": "clear",
     "clear queue": "clear",
     "stop listening": "stop",
+    "emergency stop": "emergency",
+    "stop everything": "emergency",
 }
-FILLER = {"drop", "deploy", "place", "put", "play", "send", "use", "a", "the", "on", "in", "at", "to"}
+
+FILLER = {
+    "drop",
+    "deploy",
+    "place",
+    "put",
+    "play",
+    "send",
+    "use",
+    "throw",
+    "cast",
+    "spawn",
+    "please",
+    "a",
+    "an",
+    "the",
+    "on",
+    "in",
+    "at",
+    "to",
+    "into",
+}
 
 
 def normalize(text: str) -> str:
     """Normalize text by lowercasing, replacing hyphens, and stripping punctuation."""
     return " ".join(re.sub(r"[^a-z0-9 ]", "", text.lower().replace("-", " ")).split())
+
+
+def match_card(spoken: str, min_score: float = 0.80, min_margin: float = 0.08) -> tuple[str, float]:
+    """Fuzzy-match a spoken card phrase against CARDS and aliases, rejecting ambiguous matches."""
+    scores = sorted(
+        (
+            max(
+                SequenceMatcher(None, spoken, normalize(alias)).ratio()
+                for alias in [name, *details["aliases"]]
+            ),
+            name,
+        )
+        for name, details in CARDS.items()
+    )
+    score, card = scores[-1]
+    runner_up = scores[-2][0] if len(scores) > 1 else 0.0
+    if score < min_score or (len(scores) > 1 and score - runner_up < min_margin):
+        raise ValueError(f"Unrecognized or ambiguous card: {spoken}")
+    return card, round(score, 4)
 
 
 def parse(text: str) -> list[Command]:
@@ -42,27 +85,14 @@ def parse(text: str) -> list[Command]:
         spoken = cleaned[: -(len(zone) + 1)].strip()
         if not spoken:
             raise ValueError("Specify a card name before the placement.")
-        scores = sorted(
-            (
-                max(
-                    SequenceMatcher(None, spoken, normalize(alias)).ratio()
-                    for alias in [name, *details["aliases"]]
-                ),
-                name,
-            )
-            for name, details in CARDS.items()
-        )
-        score, card = scores[-1]
-        runner_up = scores[-2][0] if len(scores) > 1 else 0.0
-        if score < 0.83 or score - runner_up < 0.09:
-            raise ValueError(f"Unrecognized or ambiguous card: {spoken}")
+        card, confidence = match_card(spoken)
         x, y = ZONES[zone]
         commands.append(
             Command(
                 command_id=str(uuid4()),
                 card=card,
                 position=Position(zone=zone, x=x, y=y),
-                confidence=round(score, 4),
+                confidence=confidence,
                 original_text=clause.strip(),
             )
         )
