@@ -1,7 +1,6 @@
 import asyncio
 import json
 import os
-import struct
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -11,7 +10,6 @@ from uuid import uuid4
 from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
 
 from backend.controller.adb import (
     AdbController,
@@ -21,12 +19,30 @@ from backend.controller.adb import (
     save_calibration,
 )
 from backend.controller.phone_setup import PhoneSetup
-from backend.controller.video import PhoneVideo
 from backend.core.engine import ANYWHERE_TROOPS, POCKET_MIN_Y, TERRITORY_SPELLS, Engine
 from backend.core.tactics import recommend_counter_move
 from backend.mock.game import MockGame
 from backend.models import CalibrationConfig, EnemyThreat, Position
+from backend.schemas import (
+    AdbAddress,
+    AutoCounterToggle,
+    ControllerConnect,
+    Microphone,
+    ModeChange,
+    NoiseFilterConfig,
+    PointerUpdate,
+    PushToTalk,
+    SampleElixir,
+    Simulation,
+    Submission,
+    TeachReference,
+    TerritoryUpdate,
+    ThreatUpdate,
+    TouchInput,
+    TtsToggle,
+)
 from backend.vision.engine import VisionEngine
+from backend.vision.runtime import encode_png as _encode_png, process_phone_frame, vision_loop as _vision_loop
 from backend.voice.macros import load_macros, save_macros
 from backend.voice.parser import CARDS, CONTROL, ZONES, grid_to_xy, normalize
 from backend.voice.speech import FasterWhisperSpeech, VoskSpeech
@@ -44,15 +60,6 @@ def save_preferred_phone(serial=None, size=None, model=None):
     temp.replace(PREFERRED_PHONE)
 
 
-def _encode_png(bgr) -> bytes | None:
-    if bgr is None:
-        return None
-    import cv2
-
-    ok, encoded = cv2.imencode(".png", bgr, [cv2.IMWRITE_PNG_COMPRESSION, 1])
-    return encoded.tobytes() if ok else None
-
-
 def _find_vosk_model() -> str | None:
     configured = os.getenv("VOSK_MODEL")
     if configured:
@@ -67,189 +74,15 @@ def _find_vosk_model() -> str | None:
     return None
 
 
-async def _vision_loop(app: FastAPI, controller: RealGameController | None = None):
-    engine: Engine = app.state.engine
-    if controller is None:
-        controller = engine.game
-    setup = getattr(app.state, "phone_setup", None)
-    vision_lock = getattr(app.state, "vision_lock", None) or asyncio.Lock()
-    native = (controller.state().screen_width, controller.state().screen_height)
-    video = PhoneVideo(controller.adb) if hasattr(controller, "adb") else None
-    stream = asyncio.create_task(video.run()) if (video and app.state.vision) else None
-    sequence = 0
-    last_tick = last_analysis = 0.0
-    fps = 0.0
-    last_vision_sig = None
-    last_error_sig = None
-    try:
-        while engine.game is controller:
-            try:
-                video_frame = None
-                static_frame = False
-                if stream and not stream.done():
-                    try:
-                        sequence, video_frame = await video.wait_for_frame(sequence, 0.5 if last_tick else 0.25)
-                    except TimeoutError:
-                        if video.frame is not None and video.error is None:
-                            video_frame = video.frame
-                            static_frame = True
-                png = None
-                if video_frame:
-                    decoded, frame_time = video_frame
-                    width, height = decoded.width, decoded.height
-                    source = "USB video"
-                else:
-                    frame_time = time.time()
-                    png = await controller.adb.capture()
-                    width, height = struct.unpack(">II", png[16:24])
-                    source = "USB snapshots"
-
-                analysis_interval = 0.45 if static_frame else 0.20
-                analyze_now = source != engine.capture_source or time.monotonic() - last_analysis >= analysis_interval
-                captured_at = time.time()
-                if app.state.vision is not None:
-                    battle_bounds = setup.reference["bounds"] if (setup and setup.reference) else None
-                    async with vision_lock:
-                        task = asyncio.create_task(asyncio.to_thread(
-                            process_phone_frame,
-                            app.state.vision,
-                            setup,
-                            video_frame,
-                            png,
-                            analyze_now,
-                            static_frame,
-                            battle_bounds,
-                        ))
-                        try:
-                            jpeg, debug_jpeg, state, raw_bgr, debug_bgr, vision_ms, slot_images = await asyncio.shield(task)
-                        except asyncio.CancelledError:
-                            await asyncio.gather(task, return_exceptions=True)
-                            raise
-                    async with engine.preview_condition:
-                        if jpeg is not None:
-                            engine.latest_preview_jpeg = jpeg
-                            engine.preview_version += 1
-                        if debug_jpeg is not None:
-                            engine.latest_debug_jpeg = debug_jpeg
-                            engine.debug_version += 1
-                        if jpeg is not None or debug_jpeg is not None:
-                            engine.preview_condition.notify_all()
-                else:
-                    jpeg = debug_jpeg = vision_ms = None
-                    raw_bgr = debug_bgr = None
-                    slot_images = None
-                    state = controller.state().model_copy(update={"connected": True, "match_active": False})
-                if png is not None:
-                    engine.latest_frame_png = png
-                    engine.latest_frame_bgr = raw_bgr
-                    if debug_bgr is not None:
-                        engine.latest_debug_bgr = debug_bgr
-                        engine.latest_debug_png = None
-                    engine.frame_id += 1
-                elif raw_bgr is not None:
-                    engine.latest_frame_bgr = raw_bgr
-                    engine.latest_frame_png = None
-                    if debug_bgr is not None:
-                        engine.latest_debug_bgr = debug_bgr
-                        engine.latest_debug_png = None
-                    engine.frame_id += 1
-                if state is not None:
-                    resolution = native if (width > height) == (native[0] > native[1]) else native[::-1]
-                    if png:
-                        resolution = width, height
-                        native = resolution
-                    override = getattr(app.state, "territory_override", {"left": False, "right": False})
-                    if not state.match_active:
-                        override["left"] = False
-                        override["right"] = False
-                    left_down = bool(state.match_active and (state.enemy_left_destroyed or override["left"]))
-                    right_down = bool(state.match_active and (state.enemy_right_destroyed or override["right"]))
-                    published_state = state.model_copy(update={
-                        "timestamp": frame_time,
-                        "screen_width": resolution[0],
-                        "screen_height": resolution[1],
-                        "enemy_left_destroyed": left_down,
-                        "enemy_right_destroyed": right_down,
-                    })
-                    controller.publish(published_state, slot_images)
-                    engine.maybe_auto_counter(published_state)
-                    last_analysis = time.monotonic()
-                    if vision_ms is not None:
-                        engine.vision_ms = vision_ms
-                now = time.monotonic()
-                if not static_frame:
-                    if last_tick and source == engine.capture_source:
-                        sample = min(60.0, 1.0 / max(0.001, now - last_tick))
-                        fps = sample if fps == 0 else fps * 0.90 + sample * 0.10
-                    else:
-                        fps = 0.0
-                    last_tick = now
-                    engine.capture_fps = round(fps, 1) if fps else None
-                engine.capture_ms = 0.0 if static_frame else round(((time.time() if video_frame else captured_at) - frame_time) * 1000, 1)
-                engine.capture_source = source
-                engine.controller_error = None
-                last_error_sig = None
-                sig = (source, bool(state and state.match_active), state.connected if state else True)
-                if sig != last_vision_sig:
-                    last_vision_sig = sig
-                    engine.emit(
-                        "vision",
-                        source=source,
-                        match_active=bool(state and state.match_active),
-                        connected=bool(state and state.connected),
-                    )
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                err_msg = str(exc)
-                engine.controller_error = err_msg
-                engine.capture_source = None
-                engine.capture_fps = None
-                if err_msg != last_error_sig:
-                    last_error_sig = err_msg
-                    engine.emit("vision_error", message=err_msg)
-                controller.publish(controller.state().model_copy(update={"connected": False, "match_active": False}))
-                await asyncio.sleep(0.75)
-            if not video_frame:
-                await asyncio.sleep(0.05)
-    finally:
-        if stream:
-            stream.cancel()
-            await asyncio.gather(stream, return_exceptions=True)
-
-
-def process_phone_frame(vision, setup, video_frame, png, analyze_now, static_frame=False, battle_bounds=None):
-    import cv2
-
-    if static_frame and not analyze_now:
-        return None, None, None, None, None, None, None
-    if video_frame:
-        frame = video_frame[0].to_ndarray(format="bgr24")
-    else:
-        frame = setup.decode(png) if setup is not None else PhoneSetup.decode(png)
-    jpeg = None
-    if not static_frame:
-        ok, encoded = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
-        jpeg = encoded.tobytes() if ok else None
-    if not analyze_now:
-        return jpeg, None, None, frame, None, None, None
-    start = time.monotonic()
-    match_visible = setup.match_visible(frame) if setup is not None else True
-    state, debug = vision.analyze_with_debug(
-        frame, match_active=match_visible, draw=True, battle_bounds=battle_bounds,
-    )
-    if not match_visible:
-        vision.elixir_history.clear()
-    slot_images = None
-    if setup is not None and match_visible:
-        try:
-            slot_images = [setup.sample(frame, box) for box in vision.config["slots"]]
-        except ValueError:
-            slot_images = None
-    elapsed = round((time.monotonic() - start) * 1000, 1)
-    ok_dbg, encoded_dbg = cv2.imencode(".jpg", debug, [cv2.IMWRITE_JPEG_QUALITY, 80])
-    debug_jpeg = encoded_dbg.tobytes() if ok_dbg else None
-    return jpeg, debug_jpeg, state, frame, debug, elapsed, slot_images
+def _apply_calibration(saved: dict) -> dict:
+    """Propagate validated calibration settings to app state, vision, and hardware controller."""
+    app.state.calibration = saved
+    if app.state.vision is not None:
+        app.state.vision.config = saved
+        app.state.vision.elixir_history.clear()
+    if isinstance(app.state.engine.game, RealGameController):
+        app.state.engine.game.calibration = saved
+    return saved
 
 
 @asynccontextmanager
@@ -314,89 +147,21 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="AutoClashRoyale", lifespan=lifespan)
 
 
-class Submission(BaseModel):
-    text: str = Field(min_length=1, max_length=500)
-    pointer: Position | None = None
-
-
-class PointerUpdate(BaseModel):
-    x: float = Field(ge=0, le=1)
-    y: float = Field(ge=0, le=1)
-    zone: str = "pointer"
-
-
-class TouchInput(BaseModel):
-    action: Literal["tap", "swipe"] = "tap"
-    x: float = Field(ge=0, le=1)
-    y: float = Field(ge=0, le=1)
-    x2: float | None = Field(default=None, ge=0, le=1)
-    y2: float | None = Field(default=None, ge=0, le=1)
-    duration_ms: int = Field(default=160, ge=40, le=1200)
-
-
-class Microphone(BaseModel):
-    device: str | int | None = None
-    mode: Literal["continuous", "ptt"] = "continuous"
-
-
-class PushToTalk(BaseModel):
-    active: bool = Field(strict=True)
-
-
-class Simulation(BaseModel):
-    active: bool = True
-    connected: bool = True
-    elixir: float = Field(default=8, ge=0, le=10)
-    enemy_left_destroyed: bool | None = None
-    enemy_right_destroyed: bool | None = None
-
-
-class TerritoryUpdate(BaseModel):
-    enemy_left_destroyed: bool | None = None
-    enemy_right_destroyed: bool | None = None
-
-
-class ThreatUpdate(BaseModel):
-    zones: list[str] = Field(default_factory=list)
-
-
-class AutoCounterToggle(BaseModel):
-    enabled: bool
-
-
-class ControllerConnect(BaseModel):
-    serial: str = Field(min_length=1)
-    mode: Literal["Dry Run", "Live"] = "Dry Run"
-
-
-class ModeChange(BaseModel):
-    mode: Literal["Simulation", "Dry Run", "Live"]
-
-
-class TtsToggle(BaseModel):
-    enabled: bool
-
-
-class NoiseFilterConfig(BaseModel):
-    noise_gate: bool = True
-    require_wake_word: bool = False
-
-
-class TeachReference(BaseModel):
-    frame: int
-    bounds: list[float] | None = Field(default=None, min_length=4, max_length=4)
-    slot: int | None = Field(default=None, ge=1, le=4)
-    card: str | None = None
-
-
-class SampleElixir(BaseModel):
-    frame: int
-    x: float = Field(ge=0, le=1)
-    y: float = Field(ge=0, le=1)
-
-
-class AdbAddress(BaseModel):
-    address: str = Field(min_length=3, max_length=128)
+@app.middleware("http")
+async def _security_headers(request, call_next):
+    """Attach standard browser hardening headers to every HTTP response."""
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault("Permissions-Policy", "camera=(), geolocation=(), payment=()")
+    response.headers.setdefault(
+        "Content-Security-Policy",
+        "default-src 'self'; script-src 'self'; style-src 'self'; "
+        "img-src 'self' data: blob:; connect-src 'self' ws: wss:; "
+        "object-src 'none'; frame-ancestors 'none'; base-uri 'self'",
+    )
+    return response
 
 
 def snapshot() -> dict:
@@ -511,13 +276,7 @@ async def update_calibration(config: CalibrationConfig):
             saved = save_calibration(config)
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
-        app.state.calibration = saved
-        if app.state.vision is not None:
-            app.state.vision.config = saved
-            app.state.vision.elixir_history.clear()
-        if isinstance(app.state.engine.game, RealGameController):
-            app.state.engine.game.calibration = saved
-    return saved
+        return _apply_calibration(saved)
 
 
 @app.post("/api/calibration/reset")
@@ -525,14 +284,7 @@ async def reset_phone_calibration():
     if app.state.engine.mode == "Live":
         raise HTTPException(409, "Switch to Dry Run before changing phone calibration.")
     async with app.state.vision_lock:
-        saved = reset_calibration()
-        app.state.calibration = saved
-        if app.state.vision is not None:
-            app.state.vision.config = saved
-            app.state.vision.elixir_history.clear()
-        if isinstance(app.state.engine.game, RealGameController):
-            app.state.engine.game.calibration = saved
-    return saved
+        return _apply_calibration(reset_calibration())
 
 
 @app.post("/api/controller/calibration-frame")
@@ -595,13 +347,7 @@ async def sample_elixir_color(body: SampleElixir):
             saved = save_calibration(config)
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
-        app.state.calibration = saved
-        if app.state.vision is not None:
-            app.state.vision.config = saved
-            app.state.vision.elixir_history.clear()
-        if isinstance(engine.game, RealGameController):
-            engine.game.calibration = saved
-    return saved
+        return _apply_calibration(saved)
 
 
 @app.delete("/api/controller/teach/card/{card_name}")

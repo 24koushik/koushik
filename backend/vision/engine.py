@@ -116,10 +116,17 @@ class VisionEngine:
             counts[name] = counts.get(name, 0) + 1
         return counts
 
-    def delete_templates(self, card_name: str) -> int:
+    def _resolved_card_dir(self, card_name: str) -> Path:
         if card_name not in CARDS:
             raise ValueError(f"Unknown card: {card_name}")
-        card_dir = self.template_root / card_name
+        root = self.template_root.resolve()
+        card_dir = (root / card_name).resolve()
+        if not card_dir.is_relative_to(root):
+            raise ValueError(f"Invalid template directory for card: {card_name}")
+        return card_dir
+
+    def delete_templates(self, card_name: str) -> int:
+        card_dir = self._resolved_card_dir(card_name)
         removed = 0
         if card_dir.exists():
             for path in card_dir.glob("*.png"):
@@ -134,8 +141,7 @@ class VisionEngine:
 
     def register_template(self, frame, slot_index: int, card_name: str, filename: str = "template.png") -> Path:
         """Crop a hand slot from a gameplay frame and save it as a card template."""
-        if card_name not in CARDS:
-            raise ValueError(f"Unknown card: {card_name}")
+        card_dir = self._resolved_card_dir(card_name)
         if not 1 <= slot_index <= 4:
             raise ValueError("slot_index must be between 1 and 4.")
         if (
@@ -153,7 +159,7 @@ class VisionEngine:
         encoded, buffer = self.cv.imencode(".png", image)
         if not encoded:
             raise OSError("Could not encode the card template as PNG.")
-        out_path = self.template_root / card_name / filename
+        out_path = card_dir / filename
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_bytes(buffer.tobytes())
         self.reload_templates()
@@ -323,19 +329,12 @@ class VisionEngine:
                     self._tower_destroyed[idx] = True
         return self._tower_destroyed[0], self._tower_destroyed[1]
 
-    def _detect_enemy_threats(self, frame, arena_box, active: bool) -> list[EnemyThreat]:
-        if not active or arena_box is None:
-            return []
-        ax1, ay1, ax2, ay2 = arena_box
-        aw, ah = ax2 - ax1, ay2 - ay1
-        if aw < 24 or ah < 32:
-            return []
-        crop = frame[ay1:ay2, ax1:ax2]
+    def _build_threat_mask(self, crop, aw: int, ah: int):
+        """Return morphologically closed crimson HP-bar mask excluding static towers and HUD banners."""
         hsv = self.cv.cvtColor(crop, self.cv.COLOR_BGR2HSV)
         # Strict crimson HP-bar mask: excludes orange/yellow rubble sparks and dark UI trim.
         red_mask = (((hsv[:, :, 0] <= 6) | (hsv[:, :, 0] >= 171))
                     & (hsv[:, :, 1] >= 158) & (hsv[:, :, 2] >= 145)).astype(self.np.uint8)
-        # Exclude top HUD banner, static opponent tower HP badges, and own tower rubble cores.
         for nx1, ny1, nx2, ny2 in (
             (0.00, 0.00, 1.00, 0.07),
             (0.36, 0.01, 0.64, 0.16),
@@ -347,40 +346,53 @@ class VisionEngine:
         ):
             red_mask[round(ny1 * ah):round(ny2 * ah), round(nx1 * aw):round(nx2 * aw)] = 0
         kernel = self.np.ones((3, 5), dtype=self.np.uint8)
-        closed = self.cv.morphologyEx(red_mask, self.cv.MORPH_CLOSE, kernel)
+        return self.cv.morphologyEx(red_mask, self.cv.MORPH_CLOSE, kernel)
+
+    @staticmethod
+    def _suppress_red_toasts(all_blobs: list[tuple[float, float, float, float, int, int, int]]) -> set[int]:
+        """Identify indices of horizontally aligned toast-text blobs (e.g. 'Not enough Elixir!')."""
+        suppressed: set[int] = set()
+        for i, (_, cy_i, _, _, _, _, _) in enumerate(all_blobs):
+            if i in suppressed or not (0.60 <= cy_i <= 0.86):
+                continue
+            row = [
+                j for j, (_, cy_j, _, _, _, _, _) in enumerate(all_blobs)
+                if 0.60 <= cy_j <= 0.86 and abs(cy_j - cy_i) <= 0.028
+            ]
+            if len(row) >= 2:
+                span_left = min(all_blobs[j][2] for j in row)
+                span_right = max(all_blobs[j][3] for j in row)
+                if (span_right - span_left) >= 0.20 and span_left < 0.55 and span_right > 0.45:
+                    suppressed.update(row)
+        return suppressed
+
+    def _detect_enemy_threats(self, frame, arena_box, active: bool) -> list[EnemyThreat]:
+        if not active or arena_box is None:
+            return []
+        ax1, ay1, ax2, ay2 = arena_box
+        aw, ah = ax2 - ax1, ay2 - ay1
+        if aw < 24 or ah < 32:
+            return []
+        closed = self._build_threat_mask(frame[ay1:ay2, ax1:ax2], aw, ah)
         num_labels, _, stats, centroids = self.cv.connectedComponentsWithStats(closed, connectivity=8)
         min_area = max(12, round(aw * ah * 0.00018))
         max_bw = max(32, round(aw * 0.14))
         max_bh = max(16, round(ah * 0.045))
         all_blobs: list[tuple[float, float, float, float, int, int, int]] = []
         for idx in range(1, num_labels):
-            x, y, bw, bh, area = stats[idx]
+            x, _, bw, bh, area = stats[idx]
             if area < min_area or bw < 5:
                 continue
             cx = max(0.0, min(1.0, float(centroids[idx][0]) / aw))
             cy = max(0.0, min(1.0, float(centroids[idx][1]) / ah))
             all_blobs.append((cx, cy, float(x) / aw, float(x + bw) / aw, int(bw), int(bh), int(area)))
 
-        # Suppress horizontal centered red warning toasts (e.g. "Not enough Elixir!") before size filtering
-        # so shorter words in the same toast row (like "Not") are suppressed alongside wide words.
-        suppressed: set[int] = set()
-        for i, (_, cy_i, _, _, _, _, _) in enumerate(all_blobs):
-            if i in suppressed or not (0.60 <= cy_i <= 0.86):
-                continue
-            row = [j for j, (_, cy_j, _, _, _, _, _) in enumerate(all_blobs)
-                   if 0.60 <= cy_j <= 0.86 and abs(cy_j - cy_i) <= 0.028]
-            if len(row) >= 2:
-                span_left = min(all_blobs[j][2] for j in row)
-                span_right = max(all_blobs[j][3] for j in row)
-                if (span_right - span_left) >= 0.20 and span_left < 0.55 and span_right > 0.45:
-                    suppressed.update(row)
-
+        suppressed = self._suppress_red_toasts(all_blobs)
         found = [
             (cx, cy, area)
             for idx, (cx, cy, _, _, bw, bh, area) in enumerate(all_blobs)
             if idx not in suppressed and bw <= max_bw and bh <= max_bh and area <= aw * ah * 0.05
         ]
-        # Sort by closest to player King Tower first, then larger HP bar
         found.sort(key=lambda item: (item[1], item[2]), reverse=True)
         threats: list[EnemyThreat] = []
         for cx, cy, _ in found[:4]:
@@ -403,6 +415,26 @@ class VisionEngine:
         if label:
             self.cv.putText(image, label, (x1, max(16, y1 - 6)),
                             self.cv.FONT_HERSHEY_SIMPLEX, 0.45, color, 1)
+
+    def _analyze_hand_slot(self, frame, box, bank, gray_bank, threshold, threshold_valid, valid):
+        """Recognize a single calibrated hand slot using BGR templates with grayscale fallback."""
+        if box is None or not threshold_valid:
+            rejection = ("invalid_frame" if not valid else
+                         "invalid_slot_calibration" if box is None else "invalid_card_threshold")
+            return [], rejection, 0.0
+        x1, y1, x2, y2 = box
+        crop_box = frame[y1:y2, x1:x2]
+        ranked, rejection, confidence = self._match_card_with_shifts(frame, box, bank, threshold)
+        if rejection == "below_threshold" and gray_bank[1] is not None and crop_box.size > 0:
+            mean_sat = float(self.cv.cvtColor(crop_box, self.cv.COLOR_BGR2HSV)[:, :, 1].mean())
+            if mean_sat < 68.0:
+                gray_thresh = max(0.76, threshold - 0.08)
+                g_ranked, g_rej, g_conf = self._match_card_with_shifts(
+                    frame, box, gray_bank, gray_thresh, feature_fn=self._card_gray_feature
+                )
+                if g_rej is None:
+                    return g_ranked, None, g_conf
+        return ranked, rejection, confidence
 
     def _analyze(self, frame, match_active, draw, diagnostics=None):
         valid = self._valid_frame(frame)
@@ -432,24 +464,9 @@ class VisionEngine:
         hand = []
         for index in range(4):
             box = self._bounds_pixels(self._slot_bounds(config, index), width, height) if valid else None
-            if box is not None and threshold_valid:
-                x1, y1, x2, y2 = box
-                crop_box = frame[y1:y2, x1:x2]
-                ranked, rejection, confidence = self._match_card_with_shifts(frame, box, bank, threshold)
-                if rejection == "below_threshold" and gray_bank[1] is not None and crop_box.size > 0:
-                    # Unaffordable cards in Clash Royale are desaturated to grayscale; match luminance.
-                    mean_sat = float(self.cv.cvtColor(crop_box, self.cv.COLOR_BGR2HSV)[:, :, 1].mean())
-                    if mean_sat < 68.0:
-                        gray_thresh = max(0.76, threshold - 0.08)
-                        g_ranked, g_rej, g_conf = self._match_card_with_shifts(
-                            frame, box, gray_bank, gray_thresh, feature_fn=self._card_gray_feature
-                        )
-                        if g_rej is None:
-                            ranked, rejection, confidence = g_ranked, None, g_conf
-            else:
-                ranked, confidence = [], 0.0
-                rejection = ("invalid_frame" if not valid else
-                             "invalid_slot_calibration" if box is None else "invalid_card_threshold")
+            ranked, rejection, confidence = self._analyze_hand_slot(
+                frame, box, bank, gray_bank, threshold, threshold_valid, valid
+            )
             name = ranked[0][1] if rejection is None else None
             hand.append(HandCard(slot=index + 1, card=name, cost=CARDS[name]["cost"] if name else None,
                                  confidence=round(confidence, 4)))

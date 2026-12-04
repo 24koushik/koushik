@@ -42,22 +42,22 @@ python scripts\smoke_test.py
 ```text
 AutoClashRoyale/
 ├── backend/
-│   ├── main.py              # FastAPI app, REST endpoints & WebSocket /ws/events
-│   ├── models.py            # Shared Pydantic data contracts
-│   ├── voice/               # Lakshith: VoskSpeech + deterministic/fuzzy CommandParser
-│   ├── vision/              # Saaketh: OpenCV card template matching + HSV elixir
-│   ├── controller/          # Koushik: Async AdbController + RealGameController
-│   ├── core/                # Engine: validation, waiting queue, dedup, metrics
+│   ├── main.py              # FastAPI app, security middleware, REST & WebSocket API
+│   ├── schemas.py           # Strict Pydantic input schemas (ADB/coordinate/macro validation)
+│   ├── models.py            # Shared state, threat, hand-card & telemetry models
+│   ├── voice/               # Vosk/Whisper speech engine, noise gate, grammar & parser
+│   ├── vision/              # Card/elixir CV, threat detection & capture runtime loop
+│   ├── controller/          # Async AdbController, scrcpy video, phone setup & RealGameController
+│   ├── core/                # Engine: territory rules, queue, tactical advisor (tactics.py)
 │   └── mock/                # MockGame: offline simulated match & card rotation
-├── frontend/                # Live dark-theme gaming dashboard
+├── frontend/                # Desktop-first esports control desk (vanilla JS/CSS, no external scripts)
 ├── data/
-│   ├── cards.json           # Card costs, types, and voice aliases
+│   ├── cards.json           # Card costs, types, placement modes & voice aliases
 │   ├── arena_config.json    # Normalized [0..1] arena zone coordinates
 │   └── calibration.json     # Arena, hand slot, and elixir bar ROIs
 ├── assets/                  # Card templates, screenshots, local Vosk models
 ├── scripts/                 # CLI tools (smoke test, parser CLI, CV debug, template reg)
-├── tests/                   # Automated pytest suite
-└── docs/                    # Architecture, API contract, and team handovers
+└── tests/                   # Automated pytest unit, integration & security test suite
 ```
 
 ## Team Ownership

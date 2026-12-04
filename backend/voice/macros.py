@@ -6,6 +6,7 @@ import threading
 from pathlib import Path
 
 MACROS_PATH = Path(__file__).resolve().parents[2] / "data" / "macros.json"
+MAX_MACROS = 64
 _FILE_LOCK = threading.Lock()
 CLAUSE_SEPARATOR = re.compile(r",\s*(?:then\b)?|\b(?:and then|then|and)\b", re.I)
 
@@ -15,11 +16,15 @@ def normalize(text: str) -> str:
 
 
 def load_macros() -> dict[str, str]:
+    """Read the persisted voice macro lookup table safely under a file lock."""
     with _FILE_LOCK:
         return json.loads(MACROS_PATH.read_text(encoding="utf-8"))
 
 
 def save_macros(macros: dict[str, str]) -> dict[str, str]:
+    """Validate and atomically persist the user's voice macro lookup table."""
+    if len(macros) > MAX_MACROS:
+        raise ValueError(f"At most {MAX_MACROS} macros are supported.")
     normalized = {}
     for name, command in macros.items():
         key = normalize(name)
