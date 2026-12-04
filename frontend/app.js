@@ -262,11 +262,26 @@ for (const [id, path] of Object.entries({
 byId("listen").onclick = handle(() => post("listening/start", {device: byId("mic").value || null}));
 
 const pttBtn = byId("ptt");
-pttBtn.onpointerdown = () => post("listening/push-to-talk", {active: true}).catch(() => {});
+pttBtn.onpointerdown = async () => {
+  try {
+    if (!latestData?.listening) {
+      await post("listening/start", {device: byId("mic").value || null, mode: "ptt"});
+    }
+    await post("listening/push-to-talk", {active: true});
+  } catch (error) {
+    byId("error").textContent = error.message;
+  }
+};
 pttBtn.onpointerup = () => post("listening/push-to-talk", {active: false}).catch(() => {});
 pttBtn.onpointerleave = () => post("listening/push-to-talk", {active: false}).catch(() => {});
 
 byId("tts-toggle").onchange = handle(() => post("tts", {enabled: byId("tts-toggle").checked}));
+if (byId("wake-toggle")) {
+  byId("wake-toggle").onchange = handle(() => post("listening/noise-filter", {
+    noise_gate: true,
+    require_wake_word: byId("wake-toggle").checked,
+  }));
+}
 
 byId("simulation").onsubmit = handle(() => post("simulation", {
   active: byId("active").checked,

@@ -1,6 +1,31 @@
 import pytest
 
-from backend.voice.speech import VoskSpeech, _vosk_result, build_domain_grammar, find_vosk_model
+from backend.voice.speech import (
+    AdaptiveNoiseGate,
+    VoskSpeech,
+    _vosk_result,
+    build_domain_grammar,
+    denoise_pcm,
+    find_vosk_model,
+)
+
+
+def test_adaptive_noise_gate_blocks_ambient_and_passes_speech():
+    import struct
+
+    gate = AdaptiveNoiseGate(min_rms=180.0, snr_multiplier=2.0, hangover_chunks=2)
+    quiet = struct.pack("<100h", *([80, -80] * 50))
+    loud = struct.pack("<100h", *([1200, -1200] * 50))
+
+    assert gate.allow(quiet) is False
+    assert gate.allow(loud) is True
+    # Hangover keeps gate open briefly after speech stops, then closes again
+    assert gate.allow(quiet) is True
+    assert gate.allow(quiet) is True
+    assert gate.allow(quiet) is False
+
+    cleaned = denoise_pcm(loud)
+    assert len(cleaned) == len(loud)
 
 
 def test_domain_grammar_and_unk_filtering():

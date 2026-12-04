@@ -37,12 +37,55 @@ class Release:
     requested_at: float
 
 
+class AdaptiveNoiseGate:
+    """Tracks ambient room noise floor and gates background chatter/hum."""
+
+    def __init__(self, min_rms: float = 180.0, snr_multiplier: float = 2.0, hangover_chunks: int = 5):
+        self.min_rms = min_rms
+        self.snr_multiplier = snr_multiplier
+        self.hangover_chunks = hangover_chunks
+        self.noise_floor = min_rms
+        self._hangover = 0
+
+    def allow(self, pcm_bytes: bytes) -> bool:
+        samples = array("h", pcm_bytes)
+        if not samples:
+            return False
+        rms = math.sqrt(sum(v * v for v in samples) / len(samples))
+        threshold = max(self.min_rms, self.noise_floor * self.snr_multiplier)
+        if rms >= threshold:
+            self._hangover = self.hangover_chunks
+            return True
+        # Slowly adapt noise floor upward or downward to match ambient room level
+        self.noise_floor = max(80.0, min(2500.0, self.noise_floor * 0.94 + rms * 0.06))
+        if self._hangover > 0:
+            self._hangover -= 1
+            return True
+        return False
+
+
+def denoise_pcm(pcm_bytes: bytes) -> bytes:
+    """Remove DC offset and attenuate low-frequency room rumble/hum via pre-emphasis."""
+    import numpy as np
+
+    samples = np.frombuffer(pcm_bytes, dtype="<i2").astype(np.float32)
+    if samples.size < 2:
+        return pcm_bytes
+    samples -= samples.mean()
+    filtered = np.empty_like(samples)
+    filtered[0] = samples[0]
+    filtered[1:] = samples[1:] - 0.92 * samples[:-1]
+    return np.clip(filtered, -32768, 32767).astype("<i2").tobytes()
+
+
 class MicrophoneSpeech:
     def __init__(self, min_confidence: float | None = None):
         self.min_confidence = (
             float(os.getenv("VOICE_MIN_CONFIDENCE", "0.55"))
             if min_confidence is None else min_confidence
         )
+        self.noise_gate_enabled = os.getenv("VOICE_NOISE_GATE", "1") == "1"
+        self.noise_gate = AdaptiveNoiseGate()
         self.thread: threading.Thread | None = None
         self.shutdown = threading.Event()
         self._gate = threading.Lock()
@@ -78,9 +121,11 @@ class MicrophoneSpeech:
         self.shutdown.clear()
         on_level = getattr(self, "on_level", None)
         last_level = 0.0
+        gate = self.noise_gate
+        gate_was_open = False
 
         def callback(indata, frames, timing, status):
-            nonlocal last_level
+            nonlocal last_level, gate_was_open
             with self._gate:
                 if self.shutdown.is_set() or (self._ptt and not self._active):
                     return
@@ -96,7 +141,15 @@ class MicrophoneSpeech:
                         rms = math.sqrt(sum(v * v for v in samples) / max(1, len(samples)))
                         loop.call_soon_threadsafe(on_level, min(100, round(rms / 65)))
                         last_level = now
-                self._audio.put_nowait(raw)
+                if not self._ptt and self.noise_gate_enabled:
+                    if gate.allow(raw):
+                        gate_was_open = True
+                        self._audio.put_nowait(denoise_pcm(raw))
+                    elif gate_was_open:
+                        gate_was_open = False
+                        self._audio.put_nowait(b"\x00" * len(raw))
+                else:
+                    self._audio.put_nowait(raw)
 
         def emit(text, final, confidence, started):
             if text and not self.shutdown.is_set():
